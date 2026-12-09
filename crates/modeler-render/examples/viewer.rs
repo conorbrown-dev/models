@@ -1,0 +1,219 @@
+//! A native window showing the demo scene.
+//!
+//!   left-drag or middle-drag   orbit       right-drag, or shift + drag   pan
+//!   scroll wheel               zoom        1 / 2 / 3   solid, wireframe, both
+//!   F                          frame all   G           toggle grid
+//!
+//!     cargo run -p modeler-render --example viewer
+
+use modeler_core::Vec3;
+use modeler_render::{demo::demo_scene, DisplayMode, OrbitCamera, Renderer, ViewportSettings};
+use std::sync::Arc;
+use winit::application::ApplicationHandler;
+use winit::dpi::PhysicalSize;
+use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::keyboard::{Key, ModifiersState, NamedKey};
+use winit::window::{Window, WindowId};
+
+struct Gfx {
+    window: Arc<Window>,
+    surface: wgpu::Surface<'static>,
+    config: wgpu::SurfaceConfiguration,
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    renderer: Renderer,
+}
+
+struct App {
+    gfx: Option<Gfx>,
+    camera: OrbitCamera,
+    settings: ViewportSettings,
+    scene: modeler_core::Scene,
+    dragging: Option<MouseButton>,
+    modifiers: ModifiersState,
+    last_cursor: (f64, f64),
+}
+
+impl App {
+    fn new() -> Self {
+        let mut camera = OrbitCamera::default();
+        camera.frame_bounds(Vec3::new(-4.6, 0.0, -1.0), Vec3::new(4.6, 1.8, 1.0));
+        Self {
+            gfx: None,
+            camera,
+            settings: ViewportSettings::default(),
+            scene: demo_scene(),
+            dragging: None,
+            modifiers: ModifiersState::empty(),
+            last_cursor: (0.0, 0.0),
+        }
+    }
+
+    fn init_graphics(&mut self, event_loop: &ActiveEventLoop) {
+        let window = Arc::new(
+            event_loop
+                .create_window(
+                    Window::default_attributes()
+                        .with_title("modeler viewport")
+                        .with_inner_size(PhysicalSize::new(1280, 800)),
+                )
+                .expect("could not create a window"),
+        );
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_with_display_handle(
+            Box::new(event_loop.owned_display_handle()),
+        ));
+        let surface = instance
+            .create_surface(window.clone())
+            .expect("could not create a drawing surface");
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            compatible_surface: Some(&surface),
+            force_fallback_adapter: false,
+            ..Default::default()
+        }))
+        .expect("no suitable graphics adapter");
+        let info = adapter.get_info();
+        println!("adapter: {} ({:?})", info.name, info.backend);
+        let (device, queue) =
+            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
+                .expect("could not open the graphics device");
+
+        let size = window.inner_size();
+        let mut config = surface
+            .get_default_config(&adapter, size.width.max(1), size.height.max(1))
+            .expect("surface is not supported by this adapter");
+        // Prefer an sRGB format so the shader's linear colours come out right.
+        let caps = surface.get_capabilities(&adapter);
+        if let Some(f) = caps.formats.iter().find(|f| f.add_srgb_suffix() == **f) {
+            config.format = *f;
+        }
+        surface.configure(&device, &config);
+
+        let mut renderer = Renderer::new(device.clone(), queue.clone(), config.format);
+        renderer.set_scene(&self.scene);
+        self.gfx = Some(Gfx {
+            window,
+            surface,
+            config,
+            device,
+            queue,
+            renderer,
+        });
+    }
+
+    fn draw(&mut self) {
+        let Some(gfx) = self.gfx.as_mut() else { return };
+        use wgpu::CurrentSurfaceTexture as T;
+        let frame = match gfx.surface.get_current_texture() {
+            T::Success(f) => f,
+            T::Suboptimal(f) => {
+                gfx.surface.configure(&gfx.device, &gfx.config);
+                f
+            }
+            T::Outdated | T::Lost => {
+                gfx.surface.configure(&gfx.device, &gfx.config);
+                return;
+            }
+            // Minimised, or just not ready this time: skip the frame.
+            _ => return,
+        };
+        let view = frame.texture.create_view(&Default::default());
+        gfx.renderer.render(
+            &view,
+            (gfx.config.width, gfx.config.height),
+            &self.camera,
+            &self.settings,
+        );
+        gfx.window.pre_present_notify();
+        gfx.queue.present(frame);
+    }
+
+    fn redraw(&self) {
+        if let Some(gfx) = &self.gfx {
+            gfx.window.request_redraw();
+        }
+    }
+}
+
+impl ApplicationHandler for App {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        if self.gfx.is_none() {
+            self.init_graphics(event_loop);
+        }
+    }
+
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+        match event {
+            WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::Resized(size) => {
+                if let Some(gfx) = self.gfx.as_mut() {
+                    gfx.config.width = size.width.max(1);
+                    gfx.config.height = size.height.max(1);
+                    gfx.surface.configure(&gfx.device, &gfx.config);
+                }
+                self.redraw();
+            }
+            WindowEvent::RedrawRequested => self.draw(),
+            WindowEvent::ModifiersChanged(m) => self.modifiers = m.state(),
+            WindowEvent::MouseInput { state, button, .. } => {
+                self.dragging = (state == ElementState::Pressed).then_some(button);
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                let (dx, dy) = (
+                    position.x - self.last_cursor.0,
+                    position.y - self.last_cursor.1,
+                );
+                self.last_cursor = (position.x, position.y);
+                let Some(button) = self.dragging else { return };
+                let height = self.gfx.as_ref().map_or(800.0, |g| g.config.height as f64);
+                let panning = button == MouseButton::Right || self.modifiers.shift_key();
+                if panning {
+                    // Dragging across the whole height moves the view by its
+                    // whole visible height: the scene follows the cursor.
+                    self.camera.pan((dx / height) as f32, (dy / height) as f32);
+                } else {
+                    // Dragging across the window height swings half a turn.
+                    let per_pixel = std::f32::consts::PI / height as f32;
+                    self.camera
+                        .orbit(dx as f32 * per_pixel, dy as f32 * per_pixel);
+                }
+                self.redraw();
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                let lines = match delta {
+                    MouseScrollDelta::LineDelta(_, y) => y,
+                    MouseScrollDelta::PixelDelta(p) => p.y as f32 / 40.0,
+                };
+                self.camera.zoom(0.9f32.powf(lines));
+                self.redraw();
+            }
+            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
+                match event.logical_key.as_ref() {
+                    Key::Character("1") => self.settings.mode = DisplayMode::Solid,
+                    Key::Character("2") => self.settings.mode = DisplayMode::Wireframe,
+                    Key::Character("3") => self.settings.mode = DisplayMode::SolidWithWireframe,
+                    Key::Character("g") | Key::Character("G") => {
+                        self.settings.show_grid = !self.settings.show_grid
+                    }
+                    Key::Character("f") | Key::Character("F") => {
+                        self.camera
+                            .frame_bounds(Vec3::new(-4.6, 0.0, -1.0), Vec3::new(4.6, 1.8, 1.0));
+                    }
+                    Key::Named(NamedKey::Escape) => event_loop.exit(),
+                    _ => return,
+                }
+                self.redraw();
+            }
+            _ => {}
+        }
+    }
+}
+
+fn main() {
+    let event_loop = EventLoop::new().expect("could not start the event loop");
+    event_loop.set_control_flow(ControlFlow::Wait);
+    event_loop
+        .run_app(&mut App::new())
+        .expect("event loop failed");
+}

@@ -16,7 +16,9 @@ that the engine knows nothing about its surroundings.
 crates/
   modeler-core/     (exists)  math, meshes, scene tree, undo/redo, OBJ import/export
                               No dependencies. Compiles natively and to WebAssembly.
-  modeler-render/   (planned) wgpu renderer: viewport, camera, grid, selection drawing
+  modeler-render/   (exists)  wgpu renderer: orbit camera, grid, shaded and wireframe meshes.
+                              Draws into any texture, so windows, offscreen images and (later)
+                              web canvases all share it. Selection drawing still to come.
   modeler-app/      (planned) desktop shell
   modeler-web/      (planned) WebAssembly build for the browser, for viewing and sharing
 ```
@@ -27,7 +29,7 @@ Anything the core pulls in is something every future build has to carry,
 including the browser build. Keeping it dependency-free means it compiles
 anywhere, builds in seconds, and its tests can run anywhere.
 
-### Why wgpu for rendering (next step)
+### Why wgpu for rendering
 
 wgpu is a Rust graphics library that sits on top of Vulkan, Metal and
 DirectX on desktop and on WebGPU in the browser. One renderer, written once,
@@ -58,6 +60,22 @@ inside the web UI.
   and how to reverse the change; a new edit discards the redo branch.
 - **obj**: read and write Wavefront OBJ, the plain-text format every 3D tool opens.
 
+## What `modeler-render` contains today
+
+- **camera**: an orbit camera (target, distance, yaw, pitch) with orbit, pan,
+  zoom and frame-the-box. Pure math, tested without a GPU.
+- **renderer**: uploads a `Scene` to the GPU and draws it into any texture.
+  Display modes are solid, wireframe, and solid with wireframe on top.
+  Wireframe is drawn from a list of edges rather than a GPU "line fill mode",
+  because WebGPU does not offer that mode. Surfaces facing away from the
+  camera are tinted red so inside-out geometry is easy to spot.
+- **grid**: computed per pixel in the shader, so it stays crisp, fades with
+  distance and needs no geometry. The x axis is red and the z axis is blue.
+- **offscreen**: renders a frame with no window and reads the pixels back.
+  The test suite uses it to check real rendered images, including on a
+  machine with only a software GPU.
+- **examples**: `viewer` (winit window) and `render_png` (offscreen PNGs).
+
 ## Conventions
 
 - Right-handed coordinates, y up.
@@ -66,9 +84,9 @@ inside the web UI.
 
 ## Likely next steps
 
-1. Half-edge mesh structure, needed for extrude, bevel, loop cut and subdivision.
-2. Selection model (vertex, edge, face) and edit-mode commands.
-3. `modeler-render` with wgpu: orbit camera, grid, shaded and wireframe display.
-4. Picking (clicking to select) by casting a ray into the scene.
+1. UI shell prototype and the viewport-embedding experiment.
+2. Half-edge mesh structure, needed for extrude, bevel, loop cut and subdivision.
+3. Selection model (vertex, edge, face) and picking by casting a ray into the scene.
+4. Renderer polish: anti-aliasing, smooth shading option, selection highlights,
+   updating only changed objects instead of rebuilding all of them.
 5. Native project file format with versioning.
-6. UI shell prototype and the viewport-embedding experiment.
