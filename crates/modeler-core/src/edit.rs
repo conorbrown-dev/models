@@ -16,6 +16,17 @@ pub enum EditError {
     NothingSelected,
     /// A loop cut needs at least one cut.
     ZeroCuts,
+    /// A bevel width must be a positive number.
+    InvalidWidth,
+    /// The bevel is wider than the edges it has to slide along.
+    WidthTooLarge,
+    /// A bevelled edge lies on an open border (only one face touches it).
+    BoundaryEdge(u32, u32),
+    /// A bevelled edge ends at a point on an open border.
+    BoundaryVertex(u32),
+    /// A face corner at this point is too flat, too sharp, or bends the
+    /// wrong way for the bevel to be measured.
+    BadCorner(u32),
     /// Subdividing needs at least one level.
     ZeroLevels,
     /// Subdividing again would make the mesh too large to handle.
@@ -51,6 +62,18 @@ impl std::fmt::Display for EditError {
             EditError::NothingSelected => write!(f, "no faces selected"),
             EditError::ZeroLevels => write!(f, "subdivision needs at least one level"),
             EditError::TooLarge => write!(f, "the subdivided mesh would be too large"),
+            EditError::InvalidWidth => write!(f, "the bevel width must be a positive number"),
+            EditError::WidthTooLarge => write!(f, "the bevel is wider than the edges allow"),
+            EditError::BoundaryEdge(a, b) => {
+                write!(f, "the edge between {a} and {b} is on an open border")
+            }
+            EditError::BoundaryVertex(v) => {
+                write!(
+                    f,
+                    "point {v} is on an open border, which bevel does not support"
+                )
+            }
+            EditError::BadCorner(v) => write!(f, "the corner at point {v} cannot be bevelled"),
             EditError::ZeroCuts => write!(f, "a loop cut needs at least one cut"),
             EditError::EdgeNotFound(a, b) => write!(f, "there is no edge between {a} and {b}"),
             EditError::LoopCrossesItself => write!(f, "the edge loop crosses itself"),

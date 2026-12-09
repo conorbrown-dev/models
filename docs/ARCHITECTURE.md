@@ -100,6 +100,19 @@ inside the web UI.
   settles near volume 2.6). `subdivide_node` is one undo step and drops
   selected parts. Capped at one million faces. No creases yet, so every edge
   rounds off equally.
+- **bevel**: replaces chosen sharp edges with a flat strip. On each side of an
+  edge a new line is drawn `width` in from it (measured square on to the edge,
+  inside the face), and the sliver between the two lines becomes the strip.
+  Where bevelled edges meet other edges, the faces around the point are
+  grouped at each bevelled edge and each group gets its own replacement for
+  the old corner; leftover gaps are found (edges with nothing on the other
+  side) and filled with cap faces, giving the triangular corners of a fully
+  bevelled cube. Faces keep their numbers, strips and caps are added at the
+  end, and unused points are dropped (so point numbers change). The strips
+  become the selection. Refused with a clear error for: no edges, a bad width,
+  an edge on an open border or ending at a border point, a width larger than
+  the edges can give, and corners that are flat, razor-sharp, or bend the
+  wrong way (concave faces). One flat strip only: no rounded profile yet.
 - **obj**: read and write Wavefront OBJ, the plain-text format every 3D tool opens.
 
 ## What `modeler-render` contains today
@@ -150,7 +163,8 @@ inside the web UI.
 
 1. Run the embedding prototypes on real hardware and pick the UI shell.
 2. Box select; pixel-tolerance picking.
-3. More editing operations: bevel (extrude, loop cut and subdivision are done).
+3. Bevel with several segments (a rounded profile), and bevelling vertices.
+   (Extrude, loop cut, bevel and subdivision are done.)
    Subdivision could also get edge creases and a live "modifier" form that
    keeps the original mesh instead of replacing it.
 4. Renderer polish: anti-aliasing, smooth shading option, updating only

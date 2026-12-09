@@ -339,6 +339,29 @@ impl ApplicationHandler for App {
                             }
                         }
                     }
+                    Key::Character("b") | Key::Character("B") => {
+                        // Bevel the selected edges (Shift: wider).
+                        let width = if self.modifiers.shift_key() {
+                            0.3
+                        } else {
+                            0.15
+                        };
+                        let Some(node) = self.scene.selection().active() else {
+                            return;
+                        };
+                        match modeler_core::bevel_selected_edges(
+                            &mut self.scene,
+                            &mut self.history,
+                            node,
+                            width,
+                        ) {
+                            Ok(_) => self.refresh_scene(),
+                            Err(e) => {
+                                eprintln!("bevel: {e}");
+                                return;
+                            }
+                        }
+                    }
                     Key::Named(NamedKey::Escape) => event_loop.exit(),
                     _ => return,
                 }

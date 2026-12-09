@@ -2,6 +2,7 @@
 //! user interfaces: it only holds and edits 3D data, so the same code can run
 //! inside a desktop app, a browser (via WebAssembly) or a command-line tool.
 
+pub mod bevel;
 pub mod edit;
 pub mod halfedge;
 pub mod history;
@@ -14,6 +15,7 @@ pub mod scene;
 pub mod selection;
 pub mod subdivide;
 
+pub use bevel::{bevel_edges, bevel_selected_edges, Bevel};
 pub use edit::{
     extrude_faces, extrude_faces_along_normal, extrude_selected_faces, loop_cut,
     loop_cut_selected_edge, EditError, Extrusion, LoopCut,
