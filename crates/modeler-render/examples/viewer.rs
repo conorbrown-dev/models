@@ -4,7 +4,8 @@
 //!   scroll wheel               zoom        1 / 2 / 3   solid, wireframe, both
 //!   click                      select      shift/ctrl + click   add / toggle
 //!   Ctrl+Z / Ctrl+Shift+Z     undo / redo
-//!   F                          frame all   G           toggle grid
+//!   O / V / E / F              pick objects / points / edges / faces
+//!   H                          frame all   G           toggle grid
 //!
 //!     cargo run -p modeler-render --example viewer
 
@@ -33,6 +34,7 @@ struct App {
     settings: ViewportSettings,
     scene: modeler_core::Scene,
     history: History,
+    pick_mode: PickMode,
     dragging: Option<MouseButton>,
     /// Where the mouse button went down, to tell a click from a drag.
     press_at: (f64, f64),
@@ -50,6 +52,7 @@ impl App {
             settings: ViewportSettings::default(),
             scene: demo_scene(),
             history: History::new(),
+            pick_mode: PickMode::Object,
             dragging: None,
             press_at: (0.0, 0.0),
             modifiers: ModifiersState::empty(),
@@ -153,14 +156,17 @@ impl App {
         } else {
             SelectOp::Replace
         };
-        let _ = modeler_core::select_at(
-            &mut self.scene,
-            &mut self.history,
-            &ray,
-            PickMode::Object,
-            op,
-        );
+        let _ =
+            modeler_core::select_at(&mut self.scene, &mut self.history, &ray, self.pick_mode, op);
         self.refresh_scene();
+    }
+
+    fn set_pick_mode(&mut self, mode: PickMode) {
+        self.pick_mode = mode;
+        if let Some(gfx) = &self.gfx {
+            gfx.window
+                .set_title(&format!("modeler viewport - picking {mode:?}"));
+        }
     }
 
     fn refresh_scene(&mut self) {
@@ -248,10 +254,18 @@ impl ApplicationHandler for App {
                     Key::Character("1") => self.settings.mode = DisplayMode::Solid,
                     Key::Character("2") => self.settings.mode = DisplayMode::Wireframe,
                     Key::Character("3") => self.settings.mode = DisplayMode::SolidWithWireframe,
+                    Key::Character("o") | Key::Character("O") => {
+                        self.set_pick_mode(PickMode::Object)
+                    }
+                    Key::Character("v") | Key::Character("V") => {
+                        self.set_pick_mode(PickMode::Vertex)
+                    }
+                    Key::Character("e") | Key::Character("E") => self.set_pick_mode(PickMode::Edge),
+                    Key::Character("f") | Key::Character("F") => self.set_pick_mode(PickMode::Face),
                     Key::Character("g") | Key::Character("G") => {
                         self.settings.show_grid = !self.settings.show_grid
                     }
-                    Key::Character("f") | Key::Character("F") => {
+                    Key::Character("h") | Key::Character("H") => {
                         self.camera
                             .frame_bounds(Vec3::new(-4.6, 0.0, -1.0), Vec3::new(4.6, 1.8, 1.0));
                     }

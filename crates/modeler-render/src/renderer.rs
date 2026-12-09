@@ -53,6 +53,7 @@ struct CameraUniform {
     light_dir: [f32; 4],
     wire_color: [f32; 4],
     grid: [f32; 4],
+    viewport: [f32; 4],
 }
 
 #[repr(C)]
@@ -69,6 +70,11 @@ struct GpuObject {
     solid_vertices: u32,
     wire: wgpu::Buffer,
     wire_vertices: u32,
+    /// Selected parts of this mesh, if any: triangles for faces, and one
+    /// instance per edge or point (drawn as screen-space quads).
+    selected_faces: Option<(wgpu::Buffer, u32)>,
+    selected_edges: Option<(wgpu::Buffer, u32)>,
+    selected_points: Option<(wgpu::Buffer, u32)>,
     bind_group: wgpu::BindGroup,
 }
 
@@ -86,6 +92,9 @@ pub struct Renderer {
     solid_pipeline: wgpu::RenderPipeline,
     wire_pipeline: wgpu::RenderPipeline,
     grid_pipeline: wgpu::RenderPipeline,
+    highlight_face_pipeline: wgpu::RenderPipeline,
+    highlight_edge_pipeline: wgpu::RenderPipeline,
+    highlight_point_pipeline: wgpu::RenderPipeline,
     objects: Vec<GpuObject>,
     depth: Option<DepthTarget>,
     // Only the offscreen module reads this, and it is not built for the web.
@@ -258,6 +267,53 @@ impl Renderer {
             Some(wgpu::BlendState::ALPHA_BLENDING),
         );
 
+        let edge_instances = [wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<[f32; 6]>() as u64,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3],
+        }];
+        let point_instances = [wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<[f32; 3]>() as u64,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &wgpu::vertex_attr_array![0 => Float32x3],
+        }];
+        let blend = Some(wgpu::BlendState::ALPHA_BLENDING);
+        let no_bias = wgpu::DepthBiasState::default();
+        let tri = wgpu::PrimitiveTopology::TriangleList;
+        let highlight_face_pipeline = make_pipeline(
+            "highlight faces",
+            &layout,
+            "vs_solid",
+            "fs_hl_face",
+            &solid_buffers,
+            tri,
+            false,
+            no_bias,
+            blend,
+        );
+        let highlight_edge_pipeline = make_pipeline(
+            "highlight edges",
+            &layout,
+            "vs_hl_edge",
+            "fs_hl_edge",
+            &edge_instances,
+            tri,
+            false,
+            no_bias,
+            blend,
+        );
+        let highlight_point_pipeline = make_pipeline(
+            "highlight points",
+            &layout,
+            "vs_hl_point",
+            "fs_hl_point",
+            &point_instances,
+            tri,
+            false,
+            no_bias,
+            blend,
+        );
+
         Self {
             device,
             queue,
@@ -267,6 +323,9 @@ impl Renderer {
             solid_pipeline,
             wire_pipeline,
             grid_pipeline,
+            highlight_face_pipeline,
+            highlight_edge_pipeline,
+            highlight_point_pipeline,
             objects: Vec::new(),
             depth: None,
             target_format,
@@ -324,14 +383,78 @@ impl Renderer {
                     contents: bytemuck::cast_slice(&wire),
                     usage: wgpu::BufferUsages::VERTEX,
                 });
+            let (selected_faces, selected_edges, selected_points) =
+                self.selected_parts(scene, node.id, mesh);
             self.objects.push(GpuObject {
                 solid: solid_buffer,
                 solid_vertices: solid.len() as u32,
                 wire: wire_buffer,
                 wire_vertices: wire.len() as u32,
+                selected_faces,
+                selected_edges,
+                selected_points,
                 bind_group,
             });
         }
+    }
+
+    /// GPU buffers for the selected faces, edges and points of one mesh.
+    /// Selections that no longer fit the mesh (a face number past the end,
+    /// say, after the mesh changed) are skipped rather than trusted.
+    #[allow(clippy::type_complexity)]
+    fn selected_parts(
+        &self,
+        scene: &Scene,
+        node: modeler_core::NodeId,
+        mesh: &Mesh,
+    ) -> (
+        Option<(wgpu::Buffer, u32)>,
+        Option<(wgpu::Buffer, u32)>,
+        Option<(wgpu::Buffer, u32)>,
+    ) {
+        use modeler_core::ElementKind;
+        let point = |i: u32| {
+            let p = mesh.positions[i as usize];
+            [p.x, p.y, p.z]
+        };
+        let in_range = |i: u32| (i as usize) < mesh.positions.len();
+        let mut faces: Vec<Vertex> = Vec::new();
+        let mut edges: Vec<[f32; 6]> = Vec::new();
+        let mut points: Vec<[f32; 3]> = Vec::new();
+        for element in scene.selection().elements().filter(|e| e.node == node) {
+            match element.kind {
+                ElementKind::Face(f) if (f as usize) < mesh.faces.len() => {
+                    push_face_triangles(mesh, f as usize, &mut faces)
+                }
+                ElementKind::Edge(a, b) if in_range(a) && in_range(b) => {
+                    let (pa, pb) = (point(a), point(b));
+                    edges.push([pa[0], pa[1], pa[2], pb[0], pb[1], pb[2]]);
+                }
+                ElementKind::Vertex(v) if in_range(v) => points.push(point(v)),
+                _ => {}
+            }
+        }
+        let upload = |label: &str, bytes: &[u8], count: usize| {
+            (count > 0).then(|| {
+                let buffer = self
+                    .device
+                    .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                        label: Some(label),
+                        contents: bytes,
+                        usage: wgpu::BufferUsages::VERTEX,
+                    });
+                (buffer, count as u32)
+            })
+        };
+        (
+            upload("selected faces", bytemuck::cast_slice(&faces), faces.len()),
+            upload("selected edges", bytemuck::cast_slice(&edges), edges.len()),
+            upload(
+                "selected points",
+                bytemuck::cast_slice(&points),
+                points.len(),
+            ),
+        )
     }
 
     /// Draw one frame into `target`, which must be `size` pixels and use the
@@ -396,6 +519,32 @@ impl Renderer {
                     pass.draw(0..object.wire_vertices, 0..1);
                 }
             }
+            // Selection highlights go on top of the surfaces, faces first so the
+            // edges and points drawn over them stay visible.
+            pass.set_pipeline(&self.highlight_face_pipeline);
+            for object in &self.objects {
+                if let Some((buffer, count)) = &object.selected_faces {
+                    pass.set_bind_group(1, &object.bind_group, &[]);
+                    pass.set_vertex_buffer(0, buffer.slice(..));
+                    pass.draw(0..*count, 0..1);
+                }
+            }
+            pass.set_pipeline(&self.highlight_edge_pipeline);
+            for object in &self.objects {
+                if let Some((buffer, count)) = &object.selected_edges {
+                    pass.set_bind_group(1, &object.bind_group, &[]);
+                    pass.set_vertex_buffer(0, buffer.slice(..));
+                    pass.draw(0..6, 0..*count);
+                }
+            }
+            pass.set_pipeline(&self.highlight_point_pipeline);
+            for object in &self.objects {
+                if let Some((buffer, count)) = &object.selected_points {
+                    pass.set_bind_group(1, &object.bind_group, &[]);
+                    pass.set_vertex_buffer(0, buffer.slice(..));
+                    pass.draw(0..6, 0..*count);
+                }
+            }
             if settings.show_grid {
                 pass.set_pipeline(&self.grid_pipeline);
                 pass.draw(0..6, 0..1);
@@ -457,6 +606,7 @@ impl Renderer {
                 snap(camera.target.x),
                 snap(camera.target.z),
             ],
+            viewport: [size.0 as f32, size.1 as f32, 0.0, 0.0],
         };
         self.queue
             .write_buffer(&self.camera_buffer, 0, bytemuck::bytes_of(&uniform));
@@ -467,23 +617,29 @@ impl Renderer {
 /// direction so flat faces look flat (the faceted look modelers start with).
 fn solid_vertices(mesh: &Mesh) -> Vec<Vertex> {
     let mut out = Vec::new();
-    for (i, face) in mesh.faces.iter().enumerate() {
-        let n = mesh.face_normal(i);
-        let normal = [n.x, n.y, n.z];
-        let at = |c: u32| {
-            let p: Vec3 = mesh.positions[c as usize];
-            Vertex {
-                position: [p.x, p.y, p.z],
-                normal,
-            }
-        };
-        for k in 1..face.len().saturating_sub(1) {
-            out.push(at(face[0]));
-            out.push(at(face[k]));
-            out.push(at(face[k + 1]));
-        }
+    for face in 0..mesh.faces.len() {
+        push_face_triangles(mesh, face, &mut out);
     }
     out
+}
+
+/// Append the triangles of one face, every corner carrying the face's direction.
+fn push_face_triangles(mesh: &Mesh, face: usize, out: &mut Vec<Vertex>) {
+    let corners = &mesh.faces[face];
+    let n = mesh.face_normal(face);
+    let normal = [n.x, n.y, n.z];
+    let at = |c: u32| {
+        let p: Vec3 = mesh.positions[c as usize];
+        Vertex {
+            position: [p.x, p.y, p.z],
+            normal,
+        }
+    };
+    for k in 1..corners.len().saturating_sub(1) {
+        out.push(at(corners[0]));
+        out.push(at(corners[k]));
+        out.push(at(corners[k + 1]));
+    }
 }
 
 /// Every distinct edge as a pair of points. An edge shared by two faces is

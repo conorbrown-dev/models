@@ -18,8 +18,9 @@ display-mode buttons work from an ordinary HTML page. The live render loop ran
 at about 60 callbacks per second with no GPU errors.
 
 **Verified on your Windows desktop (RTX 4070 Ti SUPER):** the page built with
-`build.ps1` and the 3D scene showed in the browser. Not yet confirmed: orbit
-and zoom feel, speed, or which browser (Chrome vs Edge).
+`build.ps1` and the 3D scene showed in the browser. Orbit, zoom and the
+Solid/Wire/Both buttons also work. Not yet confirmed: speed, or which browser
+(Chrome vs Edge).
 
 **Not verified:** macOS, Safari/WKWebView, WebView2 inside Tauri, or speed.
 

@@ -242,3 +242,165 @@ fn clicking_the_pixel_a_cube_is_drawn_at_selects_that_cube() {
     // Allow a sliver of disagreement for pixels on the cube's anti-aliased-free edge.
     assert!(agree * 100 >= total * 98, "{agree}/{total} agree");
 }
+
+// ---- selected points, edges and faces ----------------------------------------
+
+mod highlights {
+    use super::*;
+    use modeler_core::{Element, ElementKind, SelectOp};
+
+    /// The pixel a world point lands on, for the front camera.
+    fn screen(p: Vec3) -> (u32, u32) {
+        let s = front_camera()
+            .view_projection(W as f32 / H as f32)
+            .project_point(p)
+            .unwrap();
+        (
+            ((s.x + 1.0) * 0.5 * W as f32) as u32,
+            ((1.0 - s.y) * 0.5 * H as f32) as u32,
+        )
+    }
+
+    fn at(x: u32, y: u32, dx: i32, dy: i32) -> (u32, u32) {
+        ((x as i32 + dx) as u32, (y as i32 + dy) as u32)
+    }
+
+    fn vertex_at(scene: &Scene, p: Vec3) -> u32 {
+        let mesh = scene.nodes().next().unwrap().mesh.as_ref().unwrap();
+        mesh.positions
+            .iter()
+            .position(|q| q.approx_eq(p, 1e-4))
+            .expect("no such corner") as u32
+    }
+
+    /// Render the cube with and without the given parts selected.
+    fn before_and_after(kinds: &[ElementKind]) -> (Vec<u8>, Vec<u8>) {
+        let gpu = gpu().expect("these tests need a GPU");
+        let mut scene = cube_scene();
+        let id = scene.nodes().next().unwrap().id;
+        let mut r = gpu.renderer();
+        r.set_scene(&scene);
+        let before = render(&mut r, DisplayMode::Solid, false);
+
+        let mut history = History::new();
+        let mut chosen = scene.selection().clone();
+        for &kind in kinds {
+            chosen = chosen.with_element(Element { node: id, kind }, SelectOp::Add);
+        }
+        history.select(&mut scene, chosen).unwrap();
+        r.set_scene(&scene);
+        (before, render(&mut r, DisplayMode::Solid, false))
+    }
+
+    fn changed(a: &[u8], b: &[u8], (x, y): (u32, u32)) -> bool {
+        let (p, q) = (pixel(a, x, y), pixel(b, x, y));
+        p.iter()
+            .zip(q)
+            .map(|(&u, v)| (u as i32 - v as i32).abs())
+            .sum::<i32>()
+            > 60
+    }
+
+    #[test]
+    fn a_selected_corner_is_marked_but_only_in_a_small_square() {
+        if gpu().is_none() {
+            return;
+        }
+        let scene = cube_scene();
+        let corner = Vec3::new(1.0, 1.0, 1.0);
+        let v = vertex_at(&scene, corner);
+        let (before, after) = before_and_after(&[ElementKind::Vertex(v)]);
+        let (x, y) = screen(corner);
+        assert!(changed(&before, &after, (x, y)), "corner not marked");
+        // A few pixels in (inside the square) and well outside it.
+        assert!(changed(&before, &after, at(x, y, -3, 3)));
+        assert!(
+            !changed(&before, &after, at(x, y, -14, 14)),
+            "square is too big"
+        );
+        // Nothing elsewhere on the cube.
+        assert!(!changed(&before, &after, (W / 2, H / 2)));
+    }
+
+    #[test]
+    fn a_selected_edge_is_a_thin_line_along_its_length() {
+        if gpu().is_none() {
+            return;
+        }
+        let scene = cube_scene();
+        // The top edge of the front face.
+        let a = vertex_at(&scene, Vec3::new(-1.0, 1.0, 1.0));
+        let b = vertex_at(&scene, Vec3::new(1.0, 1.0, 1.0));
+        let (before, after) = before_and_after(&[ElementKind::edge(a, b)]);
+        let (mx, my) = screen(Vec3::new(0.0, 1.0, 1.0));
+        assert!(changed(&before, &after, (mx, my)), "edge middle not marked");
+        assert!(
+            changed(&before, &after, at(mx, my, 25, 0)),
+            "edge not marked along its length"
+        );
+        assert!(changed(&before, &after, at(mx, my, -25, 0)));
+        assert!(
+            !changed(&before, &after, at(mx, my, 0, 12)),
+            "line is too thick"
+        );
+        assert!(
+            !changed(&before, &after, at(mx, my, 0, -12)),
+            "line is too thick"
+        );
+    }
+
+    #[test]
+    fn a_selected_face_is_tinted_all_over_and_nothing_else_is() {
+        if gpu().is_none() {
+            return;
+        }
+        let scene = cube_scene();
+        let mesh = scene.nodes().next().unwrap().mesh.as_ref().unwrap();
+        let front = (0..mesh.faces.len())
+            .find(|&f| {
+                mesh.face_normal(f)
+                    .approx_eq(Vec3::new(0.0, 0.0, 1.0), 1e-5)
+            })
+            .unwrap() as u32;
+        let (before, after) = before_and_after(&[ElementKind::Face(front)]);
+        for (dx, dy) in [(0, 0), (30, 20), (-30, -20), (40, -40)] {
+            assert!(
+                changed(&before, &after, at(W / 2, H / 2, dx, dy)),
+                "({dx},{dy})"
+            );
+        }
+        // The background is untouched.
+        assert!(!changed(&before, &after, (3, 3)));
+        assert!(!changed(&before, &after, (W - 3, H - 3)));
+    }
+
+    #[test]
+    fn a_corner_on_the_far_side_is_hidden_behind_the_cube() {
+        if gpu().is_none() {
+            return;
+        }
+        let scene = cube_scene();
+        let behind = Vec3::new(1.0, 1.0, -1.0);
+        let v = vertex_at(&scene, behind);
+        let (before, after) = before_and_after(&[ElementKind::Vertex(v)]);
+        let (x, y) = screen(behind);
+        // The far corner projects inside the front face, which hides it.
+        assert!(
+            !changed(&before, &after, (x, y)),
+            "far corner shows through the cube"
+        );
+    }
+
+    #[test]
+    fn selections_that_no_longer_fit_the_mesh_are_ignored() {
+        if gpu().is_none() {
+            return;
+        }
+        let (before, after) = before_and_after(&[
+            ElementKind::Vertex(9_999),
+            ElementKind::Face(9_999),
+            ElementKind::edge(1, 9_999),
+        ]);
+        assert_eq!(before, after);
+    }
+}

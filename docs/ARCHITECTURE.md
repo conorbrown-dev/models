@@ -86,8 +86,11 @@ inside the web UI.
   camera are tinted red so inside-out geometry is easy to spot.
 - **grid**: computed per pixel in the shader, so it stays crisp, fades with
   distance and needs no geometry. The x axis is red and the z axis is blue.
-- **selection tint**: selected objects are drawn orange, the active one more
-  strongly. Selected points, edges and faces are not drawn yet.
+- **selection display**: selected objects are tinted orange, the active one
+  more strongly. Selected faces get a translucent orange layer; selected edges
+  and points are drawn as flat quads that stay a fixed number of pixels in size
+  at any zoom. All of it is hidden behind nearer surfaces. Selections that no
+  longer fit the mesh are skipped.
 - **offscreen**: renders a frame with no window and reads the pixels back.
   The test suite uses it to check real rendered images, including on a
   machine with only a software GPU.
@@ -106,6 +109,7 @@ inside the web UI.
 - Choosing a point or edge only considers the face directly under the cursor.
   There is no "near miss" pixel tolerance, so you cannot pick a vertex by
   clicking just outside the object's outline.
+- Highlighted edges with an end behind the camera are not drawn.
 - Box select and see-through (X-ray) selection do not exist yet.
 - Concave faces are cut into triangles by fanning from the first corner, which
   is wrong for some shapes. Fine for everything the primitives produce.
@@ -113,7 +117,7 @@ inside the web UI.
 ## Likely next steps
 
 1. Run the embedding prototypes on real hardware and pick the UI shell.
-2. Draw selected points, edges and faces; box select; pixel-tolerance picking.
+2. Box select; pixel-tolerance picking.
 3. Editing operations on the half-edge mesh: extrude, bevel, loop cut, subdivision.
 4. Renderer polish: anti-aliasing, smooth shading option, updating only
    changed objects instead of rebuilding all of them.

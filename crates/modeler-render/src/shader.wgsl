@@ -10,6 +10,9 @@ struct Camera {
     // x: half the grid's size, y: distance at which it has faded away,
     // z and w: grid centre on the ground (x and z).
     grid: vec4<f32>,
+    // x, y: viewport size in pixels (to keep highlight lines and points a
+    // fixed size on screen however far away they are).
+    viewport: vec4<f32>,
 };
 
 struct Object {
@@ -135,4 +138,71 @@ fn fs_grid(in: GridOut) -> @location(0) vec4<f32> {
     let dist = distance(g, camera.eye.xz);
     alpha = alpha * (1.0 - smoothstep(0.3 * camera.grid.y, camera.grid.y, dist));
     return vec4<f32>(color, alpha);
+}
+
+// ---- selection highlights ---------------------------------------------------
+//
+// Selected faces reuse `vs_solid` (same vertex layout) with a translucent colour.
+// Selected edges and points are drawn as little flat quads whose corners are
+// pushed out in *screen* space, so they stay a fixed number of pixels wide.
+// Each is also nudged a hair toward the camera so it wins ties with the
+// surface it lies on, while still being hidden behind anything in front.
+
+const EDGE_HALF_WIDTH_PX: f32 = 1.75;
+const POINT_HALF_SIZE_PX: f32 = 4.5;
+const NUDGE: f32 = 0.0003;
+
+@fragment
+fn fs_hl_face() -> @location(0) vec4<f32> {
+    return vec4<f32>(1.0, 0.55, 0.1, 0.5);
+}
+
+@vertex
+fn vs_hl_edge(
+    @builtin(vertex_index) i: u32,
+    @location(0) a: vec3<f32>,
+    @location(1) b: vec3<f32>,
+) -> @builtin(position) vec4<f32> {
+    let ca = camera.view_proj * object.model * vec4<f32>(a, 1.0);
+    let cb = camera.view_proj * object.model * vec4<f32>(b, 1.0);
+    // An end behind the camera has no screen position; skip such edges.
+    if (ca.w <= 0.0 || cb.w <= 0.0) {
+        return vec4<f32>(2.0, 2.0, 2.0, 1.0);
+    }
+    let half_screen = camera.viewport.xy * 0.5;
+    let pa = ca.xy / ca.w * half_screen;
+    let pb = cb.xy / cb.w * half_screen;
+    let along = pb - pa;
+    var side_dir = vec2<f32>(0.0, 1.0);
+    if (length(along) > 1e-4) {
+        let d = normalize(along);
+        side_dir = vec2<f32>(-d.y, d.x);
+    }
+    // Which end of the edge, and which side of it, this corner is.
+    var ends = array<f32, 6>(0.0, 1.0, 1.0, 0.0, 1.0, 0.0);
+    var sides = array<f32, 6>(-1.0, -1.0, 1.0, -1.0, 1.0, 1.0);
+    let c = mix(ca, cb, ends[i]);
+    let offset_px = side_dir * sides[i] * EDGE_HALF_WIDTH_PX;
+    return vec4<f32>(c.xy + offset_px / half_screen * c.w, c.z - NUDGE * c.w, c.w);
+}
+
+@fragment
+fn fs_hl_edge() -> @location(0) vec4<f32> {
+    return vec4<f32>(1.0, 0.75, 0.15, 1.0);
+}
+
+@vertex
+fn vs_hl_point(@builtin(vertex_index) i: u32, @location(0) p: vec3<f32>) -> @builtin(position) vec4<f32> {
+    let c = camera.view_proj * object.model * vec4<f32>(p, 1.0);
+    var corners = array<vec2<f32>, 6>(
+        vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, -1.0), vec2<f32>(1.0, 1.0),
+        vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, 1.0), vec2<f32>(-1.0, 1.0),
+    );
+    let offset = corners[i] * POINT_HALF_SIZE_PX / (camera.viewport.xy * 0.5);
+    return vec4<f32>(c.xy + offset * c.w, c.z - NUDGE * c.w, c.w);
+}
+
+@fragment
+fn fs_hl_point() -> @location(0) vec4<f32> {
+    return vec4<f32>(1.0, 0.95, 0.5, 1.0);
 }

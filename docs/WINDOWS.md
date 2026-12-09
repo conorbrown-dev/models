@@ -26,7 +26,8 @@ cargo run -p modeler-render --example render_png -- out   # PNGs, no window need
 ```
 
 Viewer controls: left-drag orbit, right-drag or shift-drag pan, wheel zoom,
-click select, ctrl-click toggle, Ctrl+Z undo, 1/2/3 display modes, G grid, F frame.
+click select, shift-click add, ctrl-click toggle, Ctrl+Z undo, 1/2/3 display
+modes, G grid, H frame all, and O / V / E / F to pick objects / points / edges / faces.
 
 ## Browser version (WebGPU canvas)
 
