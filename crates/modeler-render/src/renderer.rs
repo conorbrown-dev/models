@@ -26,6 +26,10 @@ pub struct ViewportSettings {
     pub show_grid: bool,
     /// Background colour, linear RGB.
     pub background: [f64; 3],
+    /// A rectangle to draw on top of everything (the box being dragged
+    /// for box select), as `[min_x, min_y, max_x, max_y]` in screen
+    /// coordinates where -1, -1 is the bottom left and 1, 1 the top right.
+    pub selection_rect: Option<[f32; 4]>,
 }
 
 impl Default for ViewportSettings {
@@ -34,6 +38,7 @@ impl Default for ViewportSettings {
             mode: DisplayMode::SolidWithWireframe,
             show_grid: true,
             background: [0.045, 0.047, 0.055],
+            selection_rect: None,
         }
     }
 }
@@ -54,6 +59,7 @@ struct CameraUniform {
     wire_color: [f32; 4],
     grid: [f32; 4],
     viewport: [f32; 4],
+    rect: [f32; 4],
 }
 
 #[repr(C)]
@@ -92,6 +98,7 @@ pub struct Renderer {
     solid_pipeline: wgpu::RenderPipeline,
     wire_pipeline: wgpu::RenderPipeline,
     grid_pipeline: wgpu::RenderPipeline,
+    rect_pipeline: wgpu::RenderPipeline,
     highlight_face_pipeline: wgpu::RenderPipeline,
     highlight_edge_pipeline: wgpu::RenderPipeline,
     highlight_point_pipeline: wgpu::RenderPipeline,
@@ -267,6 +274,18 @@ impl Renderer {
             Some(wgpu::BlendState::ALPHA_BLENDING),
         );
 
+        let rect_pipeline = make_pipeline(
+            "selection rectangle",
+            &grid_layout,
+            "vs_rect",
+            "fs_rect",
+            &[],
+            wgpu::PrimitiveTopology::TriangleList,
+            false,
+            wgpu::DepthBiasState::default(),
+            Some(wgpu::BlendState::ALPHA_BLENDING),
+        );
+
         let edge_instances = [wgpu::VertexBufferLayout {
             array_stride: std::mem::size_of::<[f32; 6]>() as u64,
             step_mode: wgpu::VertexStepMode::Instance,
@@ -323,6 +342,7 @@ impl Renderer {
             solid_pipeline,
             wire_pipeline,
             grid_pipeline,
+            rect_pipeline,
             highlight_face_pipeline,
             highlight_edge_pipeline,
             highlight_point_pipeline,
@@ -549,6 +569,10 @@ impl Renderer {
                 pass.set_pipeline(&self.grid_pipeline);
                 pass.draw(0..6, 0..1);
             }
+            if settings.selection_rect.is_some() {
+                pass.set_pipeline(&self.rect_pipeline);
+                pass.draw(0..3, 0..1);
+            }
         }
         self.queue.submit(Some(encoder.finish()));
     }
@@ -606,7 +630,13 @@ impl Renderer {
                 snap(camera.target.x),
                 snap(camera.target.z),
             ],
-            viewport: [size.0 as f32, size.1 as f32, 0.0, 0.0],
+            viewport: [
+                size.0 as f32,
+                size.1 as f32,
+                settings.selection_rect.is_some() as u8 as f32,
+                0.0,
+            ],
+            rect: settings.selection_rect.unwrap_or([0.0; 4]),
         };
         self.queue
             .write_buffer(&self.camera_buffer, 0, bytemuck::bytes_of(&uniform));

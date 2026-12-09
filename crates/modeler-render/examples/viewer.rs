@@ -35,6 +35,10 @@ struct App {
     scene: modeler_core::Scene,
     history: History,
     pick_mode: PickMode,
+    /// Q: left-drag draws a selection box instead of orbiting.
+    box_mode: bool,
+    /// T: box select also takes things hidden behind other things.
+    xray: bool,
     dragging: Option<MouseButton>,
     /// Where the mouse button went down, to tell a click from a drag.
     press_at: (f64, f64),
@@ -53,6 +57,8 @@ impl App {
             scene: demo_scene(),
             history: History::new(),
             pick_mode: PickMode::Object,
+            box_mode: false,
+            xray: false,
             dragging: None,
             press_at: (0.0, 0.0),
             modifiers: ModifiersState::empty(),
@@ -163,10 +169,64 @@ impl App {
 
     fn set_pick_mode(&mut self, mode: PickMode) {
         self.pick_mode = mode;
+        self.update_title();
+    }
+
+    fn update_title(&self) {
         if let Some(gfx) = &self.gfx {
-            gfx.window
-                .set_title(&format!("modeler viewport - picking {mode:?}"));
+            gfx.window.set_title(&format!(
+                "modeler viewport - picking {:?}{}{}",
+                self.pick_mode,
+                if self.box_mode { " - box select" } else { "" },
+                if self.box_mode && self.xray {
+                    " (x-ray)"
+                } else {
+                    ""
+                },
+            ));
         }
+    }
+
+    /// Screen position in pixels to the -1..1 coordinates picking uses.
+    fn to_ndc(&self, (x, y): (f64, f64)) -> Option<(f32, f32)> {
+        let gfx = self.gfx.as_ref()?;
+        let (w, h) = (gfx.config.width as f64, gfx.config.height as f64);
+        Some(((2.0 * x / w - 1.0) as f32, (1.0 - 2.0 * y / h) as f32))
+    }
+
+    /// Finish a box drag: select everything inside the rectangle.
+    fn finish_box(&mut self) {
+        self.settings.selection_rect = None;
+        let (Some(a), Some(b), Some(gfx)) = (
+            self.to_ndc(self.press_at),
+            self.to_ndc(self.last_cursor),
+            self.gfx.as_ref(),
+        ) else {
+            return;
+        };
+        let aspect = gfx.config.width as f32 / gfx.config.height as f32;
+        let op = if self.modifiers.control_key() || self.modifiers.super_key() {
+            SelectOp::Remove
+        } else if self.modifiers.shift_key() {
+            SelectOp::Add
+        } else {
+            SelectOp::Replace
+        };
+        let visibility = if self.xray {
+            modeler_core::Visibility::XRay
+        } else {
+            modeler_core::Visibility::VisibleOnly
+        };
+        let _ = modeler_core::box_select(
+            &mut self.scene,
+            &mut self.history,
+            &self.camera.view_projection(aspect),
+            modeler_core::ScreenRect::from_corners(a.0, a.1, b.0, b.1),
+            self.pick_mode,
+            op,
+            visibility,
+        );
+        self.refresh_scene();
     }
 
     fn refresh_scene(&mut self) {
@@ -215,7 +275,10 @@ impl ApplicationHandler for App {
                         let moved = (self.last_cursor.0 - self.press_at.0)
                             .hypot(self.last_cursor.1 - self.press_at.1);
                         if button == MouseButton::Left && moved < 4.0 {
+                            self.settings.selection_rect = None;
                             self.click();
+                        } else if button == MouseButton::Left && self.box_mode {
+                            self.finish_box();
                         }
                     }
                 }
@@ -227,6 +290,16 @@ impl ApplicationHandler for App {
                 );
                 self.last_cursor = (position.x, position.y);
                 let Some(button) = self.dragging else { return };
+                if button == MouseButton::Left && self.box_mode {
+                    if let (Some(a), Some(b)) =
+                        (self.to_ndc(self.press_at), self.to_ndc(self.last_cursor))
+                    {
+                        self.settings.selection_rect =
+                            Some([a.0.min(b.0), a.1.min(b.1), a.0.max(b.0), a.1.max(b.1)]);
+                        self.redraw();
+                    }
+                    return;
+                }
                 let height = self.gfx.as_ref().map_or(800.0, |g| g.config.height as f64);
                 let panning = button == MouseButton::Right || self.modifiers.shift_key();
                 if panning {
@@ -361,6 +434,14 @@ impl ApplicationHandler for App {
                                 return;
                             }
                         }
+                    }
+                    Key::Character("q") | Key::Character("Q") => {
+                        self.box_mode = !self.box_mode;
+                        self.update_title();
+                    }
+                    Key::Character("t") | Key::Character("T") => {
+                        self.xray = !self.xray;
+                        self.update_title();
                     }
                     Key::Named(NamedKey::Escape) => event_loop.exit(),
                     _ => return,

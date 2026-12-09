@@ -3,6 +3,7 @@
 //! inside a desktop app, a browser (via WebAssembly) or a command-line tool.
 
 pub mod bevel;
+pub mod boxselect;
 pub mod edit;
 pub mod halfedge;
 pub mod history;
@@ -16,6 +17,7 @@ pub mod selection;
 pub mod subdivide;
 
 pub use bevel::{bevel_edges, bevel_selected_edges, Bevel};
+pub use boxselect::{box_pick, box_select, BoxHit, ScreenRect, Visibility};
 pub use edit::{
     extrude_faces, extrude_faces_along_normal, extrude_selected_faces, loop_cut,
     loop_cut_selected_edge, EditError, Extrusion, LoopCut,

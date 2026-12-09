@@ -13,6 +13,9 @@ struct Camera {
     // x, y: viewport size in pixels (to keep highlight lines and points a
     // fixed size on screen however far away they are).
     viewport: vec4<f32>,
+    // The selection rectangle being dragged, in screen coordinates from
+    // -1 to 1: x0, y0, x1, y1. Only drawn when viewport.z is 1.
+    rect: vec4<f32>,
 };
 
 struct Object {
@@ -205,4 +208,44 @@ fn vs_hl_point(@builtin(vertex_index) i: u32, @location(0) p: vec3<f32>) -> @bui
 @fragment
 fn fs_hl_point() -> @location(0) vec4<f32> {
     return vec4<f32>(1.0, 0.95, 0.5, 1.0);
+}
+
+// The rubber band drawn while dragging a selection box.
+struct RectOut {
+    @builtin(position) clip: vec4<f32>,
+};
+
+@vertex
+fn vs_rect(@builtin(vertex_index) i: u32) -> RectOut {
+    // One big triangle that covers the whole screen.
+    var corners = array<vec2<f32>, 3>(
+        vec2<f32>(-1.0, -1.0), vec2<f32>(3.0, -1.0), vec2<f32>(-1.0, 3.0),
+    );
+    var out: RectOut;
+    out.clip = vec4<f32>(corners[i], 0.0, 1.0);
+    return out;
+}
+
+@fragment
+fn fs_rect(in: RectOut) -> @location(0) vec4<f32> {
+    if (camera.viewport.z < 0.5) {
+        discard;
+    }
+    let size = camera.viewport.xy;
+    // The rectangle's corners in pixels (the screen's y runs downward).
+    let lo = vec2<f32>((camera.rect.x + 1.0) * 0.5 * size.x, (1.0 - camera.rect.w) * 0.5 * size.y);
+    let hi = vec2<f32>((camera.rect.z + 1.0) * 0.5 * size.x, (1.0 - camera.rect.y) * 0.5 * size.y);
+    let p = in.clip.xy;
+    if (p.x < lo.x - 1.0 || p.x > hi.x + 1.0 || p.y < lo.y - 1.0 || p.y > hi.y + 1.0) {
+        discard;
+    }
+    // How far inside the nearest side this pixel is.
+    let inside = min(min(p.x - lo.x, hi.x - p.x), min(p.y - lo.y, hi.y - p.y));
+    if (inside < 0.0) {
+        discard;
+    }
+    if (inside < 1.5) {
+        return vec4<f32>(1.0, 0.8, 0.4, 0.95);
+    }
+    return vec4<f32>(1.0, 0.75, 0.3, 0.12);
 }

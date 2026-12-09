@@ -27,7 +27,7 @@ cargo run -p modeler-render --example render_png -- out   # PNGs, no window need
 
 Viewer controls: left-drag orbit, right-drag or shift-drag pan, wheel zoom,
 click select, shift-click add, ctrl-click toggle, Ctrl+Z undo, 1/2/3 display
-modes, G grid, H frame all, and O / V / E / F to pick objects / points / edges / faces, and X to extrude the selected faces (Shift+X inward), and L to loop cut along the selected edge (Shift+L for two cuts), S to smooth (subdivide) the selected object, and B to bevel the selected edges (Shift+B wider).
+modes, G grid, H frame all, and O / V / E / F to pick objects / points / edges / faces, and X to extrude the selected faces (Shift+X inward), and L to loop cut along the selected edge (Shift+L for two cuts), S to smooth (subdivide) the selected object, B to bevel the selected edges (Shift+B wider), Q to switch to box select (drag a rectangle; Shift adds, Ctrl subtracts) and T to let box select reach hidden things (x-ray).
 
 ## Browser version (WebGPU canvas)
 

@@ -404,3 +404,55 @@ mod highlights {
         assert_eq!(before, after);
     }
 }
+
+#[test]
+fn selection_rectangle_has_a_bright_border_and_a_faint_fill() {
+    let Some(gpu) = gpu() else { return };
+    let mut r = gpu.renderer();
+    r.set_scene(&Scene::new());
+    let settings = |rect| ViewportSettings {
+        show_grid: false,
+        selection_rect: rect,
+        ..Default::default()
+    };
+    let plain = r.render_to_rgba(W, H, &front_camera(), &settings(None));
+    let boxed = r.render_to_rgba(
+        W,
+        H,
+        &front_camera(),
+        &settings(Some([-0.5, -0.2, 0.5, 0.6])),
+    );
+    // The box runs from a quarter to three quarters of the way across, and
+    // from 20% to 60% of the way down (the screen's y runs upward).
+    let (left, right, top, bottom) = (W / 4, 3 * W / 4, H / 5, 3 * H / 5);
+    // Border: bright orange, on every side.
+    for (x, y) in [
+        (left, H / 2),
+        (right - 1, H / 2),
+        (W / 2, top),
+        (W / 2, bottom - 1),
+    ] {
+        let p = pixel(&boxed, x, y);
+        assert!(
+            brightness(p) > brightness(pixel(&plain, x, y)) + 300,
+            "border at {x},{y}: {p:?}"
+        );
+    }
+    // Fill: a faint tint, brighter than the background but far from the border.
+    let mid = (top + bottom) / 2;
+    let (fill, bg) = (pixel(&boxed, W / 2, mid), pixel(&plain, W / 2, mid));
+    assert!(brightness(fill) > brightness(bg) + 5 && brightness(fill) < brightness(bg) + 150);
+    // Outside the box nothing changes.
+    for (x, y) in [
+        (5, 5),
+        (W - 5, H - 5),
+        (left - 10, H / 2),
+        (W / 2, bottom + 10),
+    ] {
+        assert_eq!(
+            pixel(&boxed, x, y),
+            pixel(&plain, x, y),
+            "outside at {x},{y}"
+        );
+    }
+}

@@ -113,6 +113,15 @@ inside the web UI.
   an edge on an open border or ending at a border point, a width larger than
   the edges can give, and corners that are flat, razor-sharp, or bend the
   wrong way (concave faces). One flat strip only: no rounded profile yet.
+- **boxselect**: drag a rectangle on screen and select what is inside, for
+  objects, points, edges or faces. Points count if they land in the box, edges
+  if any part passes through it, faces if their centre is inside, objects if
+  any of their points is. By default only things with a clear line of sight to
+  the camera count (a ray is shot from the camera through each candidate and
+  checked against everything in the scene); x-ray mode skips that. Replace,
+  Add, Remove and Toggle all work, run through the history as one undo step.
+  The renderer can draw the rubber-band rectangle itself
+  (`ViewportSettings::selection_rect`).
 - **obj**: read and write Wavefront OBJ, the plain-text format every 3D tool opens.
 
 ## What `modeler-render` contains today
@@ -150,7 +159,10 @@ inside the web UI.
   There is no "near miss" pixel tolerance, so you cannot pick a vertex by
   clicking just outside the object's outline.
 - Highlighted edges with an end behind the camera are not drawn.
-- Box select and see-through (X-ray) selection do not exist yet.
+- Box select checks every candidate against every triangle in the scene, so it
+  will need the same spatial index as picking for big scenes. An object much
+  larger than the box, with no point inside it, is not picked. Edges with an
+  end behind the camera are skipped.
 - Concave faces are cut into triangles by fanning from the first corner, which
   is wrong for some shapes. Fine for everything the primitives produce.
 
@@ -162,7 +174,7 @@ inside the web UI.
 ## Likely next steps
 
 1. Run the embedding prototypes on real hardware and pick the UI shell.
-2. Box select; pixel-tolerance picking.
+2. Pixel-tolerance picking; lasso and paint select.
 3. Bevel with several segments (a rounded profile), and bevelling vertices.
    (Extrude, loop cut, bevel and subdivision are done.)
    Subdivision could also get edge creases and a live "modifier" form that
