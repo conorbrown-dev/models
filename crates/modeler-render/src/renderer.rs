@@ -88,6 +88,8 @@ pub struct Renderer {
     grid_pipeline: wgpu::RenderPipeline,
     objects: Vec<GpuObject>,
     depth: Option<DepthTarget>,
+    // Only the offscreen module reads this, and it is not built for the web.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub(crate) target_format: wgpu::TextureFormat,
 }
 

@@ -2,3 +2,4 @@
 **/*.rs.bk
 *.obj.out
 .DS_Store
+/crates/modeler-web/www/pkg

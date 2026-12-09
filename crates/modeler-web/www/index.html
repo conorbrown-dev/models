@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>modeler web viewport</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #1c1d22; color: #d6d8df;
+               font: 13px system-ui, sans-serif; }
+  #app { display: flex; height: 100%; }
+  /* An ordinary HTML panel: this stands in for the outliner / properties UI. */
+  #panel { width: 220px; padding: 12px; box-sizing: border-box; background: #25262d;
+           border-right: 1px solid #111; }
+  #panel h3 { margin: 0 0 8px; font-size: 12px; text-transform: uppercase; color: #8b8fa0; }
+  #panel li { padding: 3px 6px; list-style: none; border-radius: 3px; }
+  #panel li:hover { background: #33353f; }
+  #panel ul { margin: 0 0 16px; padding: 0; }
+  button { background: #33353f; color: inherit; border: 1px solid #44464f;
+           border-radius: 3px; padding: 4px 8px; margin: 0 4px 4px 0; cursor: pointer; }
+  #stage { position: relative; flex: 1; min-width: 0; }
+  canvas { width: 100%; height: 100%; display: block; }
+  #status { position: absolute; left: 8px; bottom: 8px; padding: 2px 6px;
+            background: #000a; border-radius: 3px; font-size: 11px; }
+</style>
+</head>
+<body>
+<div id="app">
+  <div id="panel">
+    <h3>Outliner</h3>
+    <ul><li>cube</li><li>sphere</li><li>cylinder</li><li>plane</li></ul>
+    <h3>Display</h3>
+    <button data-mode="0">Solid</button><button data-mode="1">Wire</button>
+    <button data-mode="2">Both</button>
+  </div>
+  <div id="stage"><canvas id="view"></canvas><div id="status">starting…</div></div>
+</div>
+<script type="module">
+import init, { Viewport } from "./pkg/modeler_web.js";
+
+const status = document.getElementById("status");
+const canvas = document.getElementById("view");
+window.result = { ok: false, error: null, hasWebGPU: !!navigator.gpu };
+
+function fit() {
+  const dpr = window.devicePixelRatio || 1;
+  canvas.width = Math.max(1, Math.floor(canvas.clientWidth * dpr));
+  canvas.height = Math.max(1, Math.floor(canvas.clientHeight * dpr));
+}
+
+try {
+  if (!navigator.gpu) throw new Error("this browser has no WebGPU (navigator.gpu is missing)");
+  await init();
+  fit();
+  const vp = await Viewport.create(canvas);
+  status.textContent = "WebGPU adapter: " + vp.adapter_name();
+  window.result = { ok: true, adapter: vp.adapter_name(), hasWebGPU: true };
+
+  // For automated checks: render a frame offscreen and hand back a PNG.
+  window.snapshot = async () => {
+    paused = true;               // the render loop must not touch the viewport meanwhile
+    let px;
+    try { px = await vp.read_pixels(); } finally { paused = false; }
+    const c2 = document.createElement("canvas");
+    c2.width = canvas.width; c2.height = canvas.height;
+    c2.getContext("2d").putImageData(new ImageData(new Uint8ClampedArray(px), canvas.width, canvas.height), 0, 0);
+    return c2.toDataURL("image/png");
+  };
+
+  let paused = false;
+  const frame = () => { if (!paused) vp.render(); requestAnimationFrame(frame); };
+  // ?noloop skips the animation loop (used by automated checks).
+  if (!location.search.includes("noloop")) requestAnimationFrame(frame);
+  new ResizeObserver(() => { fit(); vp.resize(canvas.width, canvas.height); }).observe(canvas);
+
+  let drag = null;
+  canvas.addEventListener("pointerdown", e => { drag = e.shiftKey || e.button === 2 ? "pan" : "orbit"; canvas.setPointerCapture(e.pointerId); });
+  canvas.addEventListener("pointerup", () => drag = null);
+  canvas.addEventListener("contextmenu", e => e.preventDefault());
+  canvas.addEventListener("pointermove", e => {
+    if (!drag) return;
+    if (drag === "pan") vp.pan(e.movementX / canvas.clientHeight, e.movementY / canvas.clientHeight);
+    else vp.orbit(e.movementX * Math.PI / canvas.clientHeight, e.movementY * Math.PI / canvas.clientHeight);
+  });
+  canvas.addEventListener("wheel", e => { e.preventDefault(); vp.zoom(Math.pow(0.9, -e.deltaY / 100)); }, { passive: false });
+  for (const b of document.querySelectorAll("button[data-mode]"))
+    b.onclick = () => vp.set_mode(+b.dataset.mode);
+} catch (e) {
+  window.result = { ok: false, error: String(e), hasWebGPU: !!navigator.gpu };
+  status.textContent = "failed: " + e;
+}
+</script>
+</body>
+</html>
