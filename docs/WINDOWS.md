@@ -31,10 +31,11 @@ click select, ctrl-click toggle, Ctrl+Z undo, 1/2/3 display modes, G grid, F fra
 ## Browser version (WebGPU canvas)
 
 ```powershell
-rustup target add wasm32-unknown-unknown
-cargo install wasm-bindgen-cli --version 0.2.130 --locked
-.\crates\modeler-web\build.ps1 -Serve     # needs Python; then open http://localhost:8080
+.\crates\modeler-web\build.ps1 -Serve
 ```
+
+The first run installs the WebAssembly target and `wasm-bindgen-cli` for you
+(a few minutes). Serving needs Python; then open http://localhost:8080.
 
 Use a recent Chrome or Edge; both have WebGPU on Windows.
 
