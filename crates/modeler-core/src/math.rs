@@ -186,6 +186,141 @@ impl Mat4 {
             m[2] * p.x + m[6] * p.y + m[10] * p.z + m[14],
         )
     }
+
+    /// Move a direction (not a position): rotation and scale apply, the
+    /// translation part is ignored. Use this for normals and ray directions.
+    pub fn transform_vector(&self, v: Vec3) -> Vec3 {
+        let m = &self.m;
+        Vec3::new(
+            m[0] * v.x + m[4] * v.y + m[8] * v.z,
+            m[1] * v.x + m[5] * v.y + m[9] * v.z,
+            m[2] * v.x + m[6] * v.y + m[10] * v.z,
+        )
+    }
+
+    /// A camera placed at `eye`, looking at `target`, with `up` as the
+    /// rough "which way is up" hint. The result moves the world so that the
+    /// camera sits at the origin looking down the negative z axis.
+    pub fn look_at(eye: Vec3, target: Vec3, up: Vec3) -> Mat4 {
+        let forward = (target - eye).normalized();
+        let right = forward.cross(up).normalized();
+        let true_up = right.cross(forward);
+        Mat4 {
+            m: [
+                right.x,
+                true_up.x,
+                -forward.x,
+                0.0,
+                right.y,
+                true_up.y,
+                -forward.y,
+                0.0,
+                right.z,
+                true_up.z,
+                -forward.z,
+                0.0,
+                -right.dot(eye),
+                -true_up.dot(eye),
+                forward.dot(eye),
+                1.0,
+            ],
+        }
+    }
+
+    /// A perspective lens. `fov_y` is the full vertical field of view in
+    /// radians and `aspect` is width divided by height. Depth maps the near
+    /// plane to 0 and the far plane to 1, which is what wgpu, Vulkan, Metal
+    /// and DirectX all use (OpenGL differs, but we do not target it).
+    pub fn perspective(fov_y: f32, aspect: f32, near: f32, far: f32) -> Mat4 {
+        let f = 1.0 / (fov_y * 0.5).tan();
+        let mut m = [0.0f32; 16];
+        m[0] = f / aspect;
+        m[5] = f;
+        m[10] = far / (near - far);
+        m[11] = -1.0;
+        m[14] = near * far / (near - far);
+        Mat4 { m }
+    }
+
+    /// The matrix that undoes this one, or `None` if it squashes space flat
+    /// (a zero scale, say) and so cannot be undone.
+    pub fn inverse(&self) -> Option<Mat4> {
+        let a = &self.m;
+        let mut inv = [0.0f32; 16];
+        inv[0] = a[5] * a[10] * a[15] - a[5] * a[11] * a[14] - a[9] * a[6] * a[15]
+            + a[9] * a[7] * a[14]
+            + a[13] * a[6] * a[11]
+            - a[13] * a[7] * a[10];
+        inv[4] = -a[4] * a[10] * a[15] + a[4] * a[11] * a[14] + a[8] * a[6] * a[15]
+            - a[8] * a[7] * a[14]
+            - a[12] * a[6] * a[11]
+            + a[12] * a[7] * a[10];
+        inv[8] = a[4] * a[9] * a[15] - a[4] * a[11] * a[13] - a[8] * a[5] * a[15]
+            + a[8] * a[7] * a[13]
+            + a[12] * a[5] * a[11]
+            - a[12] * a[7] * a[9];
+        inv[12] = -a[4] * a[9] * a[14] + a[4] * a[10] * a[13] + a[8] * a[5] * a[14]
+            - a[8] * a[6] * a[13]
+            - a[12] * a[5] * a[10]
+            + a[12] * a[6] * a[9];
+        inv[1] = -a[1] * a[10] * a[15] + a[1] * a[11] * a[14] + a[9] * a[2] * a[15]
+            - a[9] * a[3] * a[14]
+            - a[13] * a[2] * a[11]
+            + a[13] * a[3] * a[10];
+        inv[5] = a[0] * a[10] * a[15] - a[0] * a[11] * a[14] - a[8] * a[2] * a[15]
+            + a[8] * a[3] * a[14]
+            + a[12] * a[2] * a[11]
+            - a[12] * a[3] * a[10];
+        inv[9] = -a[0] * a[9] * a[15] + a[0] * a[11] * a[13] + a[8] * a[1] * a[15]
+            - a[8] * a[3] * a[13]
+            - a[12] * a[1] * a[11]
+            + a[12] * a[3] * a[9];
+        inv[13] = a[0] * a[9] * a[14] - a[0] * a[10] * a[13] - a[8] * a[1] * a[14]
+            + a[8] * a[2] * a[13]
+            + a[12] * a[1] * a[10]
+            - a[12] * a[2] * a[9];
+        inv[2] = a[1] * a[6] * a[15] - a[1] * a[7] * a[14] - a[5] * a[2] * a[15]
+            + a[5] * a[3] * a[14]
+            + a[13] * a[2] * a[7]
+            - a[13] * a[3] * a[6];
+        inv[6] = -a[0] * a[6] * a[15] + a[0] * a[7] * a[14] + a[4] * a[2] * a[15]
+            - a[4] * a[3] * a[14]
+            - a[12] * a[2] * a[7]
+            + a[12] * a[3] * a[6];
+        inv[10] = a[0] * a[5] * a[15] - a[0] * a[7] * a[13] - a[4] * a[1] * a[15]
+            + a[4] * a[3] * a[13]
+            + a[12] * a[1] * a[7]
+            - a[12] * a[3] * a[5];
+        inv[14] = -a[0] * a[5] * a[14] + a[0] * a[6] * a[13] + a[4] * a[1] * a[14]
+            - a[4] * a[2] * a[13]
+            - a[12] * a[1] * a[6]
+            + a[12] * a[2] * a[5];
+        inv[3] = -a[1] * a[6] * a[11] + a[1] * a[7] * a[10] + a[5] * a[2] * a[11]
+            - a[5] * a[3] * a[10]
+            - a[9] * a[2] * a[7]
+            + a[9] * a[3] * a[6];
+        inv[7] = a[0] * a[6] * a[11] - a[0] * a[7] * a[10] - a[4] * a[2] * a[11]
+            + a[4] * a[3] * a[10]
+            + a[8] * a[2] * a[7]
+            - a[8] * a[3] * a[6];
+        inv[11] = -a[0] * a[5] * a[11] + a[0] * a[7] * a[9] + a[4] * a[1] * a[11]
+            - a[4] * a[3] * a[9]
+            - a[8] * a[1] * a[7]
+            + a[8] * a[3] * a[5];
+        inv[15] = a[0] * a[5] * a[10] - a[0] * a[6] * a[9] - a[4] * a[1] * a[10]
+            + a[4] * a[2] * a[9]
+            + a[8] * a[1] * a[6]
+            - a[8] * a[2] * a[5];
+        let det = a[0] * inv[0] + a[1] * inv[4] + a[2] * inv[8] + a[3] * inv[12];
+        if det.abs() < 1e-12 {
+            return None;
+        }
+        let inv_det = 1.0 / det;
+        for v in inv.iter_mut() {
+            *v *= inv_det;
+        }
+        Some(Mat4 { m: inv })
+    }
 }
 
 /// Position, rotation and scale of a scene node relative to its parent.
@@ -311,5 +446,73 @@ mod tests {
             .mul(&scale2)
             .transform_point(Vec3::new(1.0, 0.0, 0.0));
         assert!(p.approx_eq(Vec3::new(7.0, 0.0, 0.0), 1e-6));
+    }
+
+    #[test]
+    fn look_at_puts_the_target_straight_ahead() {
+        let eye = Vec3::new(3.0, 4.0, 5.0);
+        let target = Vec3::new(0.0, 1.0, 0.0);
+        let view = Mat4::look_at(eye, target, Vec3::new(0.0, 1.0, 0.0));
+        // The eye becomes the origin, and the target lies on the -z axis,
+        // at the same distance it was from the eye.
+        assert!(view.transform_point(eye).approx_eq(Vec3::ZERO, 1e-5));
+        let t = view.transform_point(target);
+        let dist = (target - eye).length();
+        assert!(t.approx_eq(Vec3::new(0.0, 0.0, -dist), 1e-4));
+    }
+
+    #[test]
+    fn perspective_sends_near_to_zero_and_far_to_one() {
+        let p = Mat4::perspective(1.0, 1.5, 0.1, 100.0);
+        for (z, expected) in [(-0.1, 0.0), (-100.0, 1.0)] {
+            let m = &p.m;
+            let clip_z = m[10] * z + m[14];
+            let clip_w = m[11] * z;
+            assert!((clip_z / clip_w - expected).abs() < 1e-4);
+        }
+    }
+
+    #[test]
+    fn inverse_undoes_a_transform() {
+        let t = Transform {
+            translation: Vec3::new(1.0, -2.0, 3.0),
+            rotation: Quat::from_axis_angle(Vec3::new(0.0, 1.0, 1.0), 1.1),
+            scale: Vec3::new(2.0, 0.5, 3.0),
+        }
+        .to_matrix();
+        let p = Vec3::new(0.7, 0.2, -1.3);
+        let back = t.inverse().unwrap().transform_point(t.transform_point(p));
+        assert!(back.approx_eq(p, 1e-4));
+    }
+
+    #[test]
+    fn inverse_of_a_perspective_lens_round_trips() {
+        let m = Mat4::perspective(0.9, 1.3, 0.1, 50.0).mul(&Mat4::look_at(
+            Vec3::new(2.0, 3.0, 4.0),
+            Vec3::ZERO,
+            Vec3::new(0.0, 1.0, 0.0),
+        ));
+        let id = m.mul(&m.inverse().unwrap());
+        for (i, v) in id.m.iter().enumerate() {
+            let want = if i % 5 == 0 { 1.0 } else { 0.0 };
+            assert!((v - want).abs() < 1e-3, "element {i} was {v}");
+        }
+    }
+
+    #[test]
+    fn a_flattened_matrix_has_no_inverse() {
+        let flat = Transform {
+            scale: Vec3::new(1.0, 0.0, 1.0),
+            ..Transform::IDENTITY
+        }
+        .to_matrix();
+        assert!(flat.inverse().is_none());
+    }
+
+    #[test]
+    fn transform_vector_ignores_translation() {
+        let m = Transform::from_translation(Vec3::new(9.0, 9.0, 9.0)).to_matrix();
+        let v = Vec3::new(1.0, 2.0, 3.0);
+        assert_eq!(m.transform_vector(v), v);
     }
 }
