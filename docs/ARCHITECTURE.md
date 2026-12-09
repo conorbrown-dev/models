@@ -83,6 +83,15 @@ inside the web UI.
   nothing is chosen, a face does not exist, every face of a closed surface is
   chosen, the faces cancel out (no push direction), or the chosen faces touch
   only at a corner (the result would be a pinched surface).
+  **Loop cut** (`loop_cut`, `loop_cut_selected_edge`): from one edge, steps
+  across four-sided faces, always leaving by the opposite edge, until the loop
+  closes or hits a border or a face that is not four-sided. Each crossed edge
+  gets evenly spaced new points (laid out in a consistent direction so the cut
+  lines stay straight) and each face on the way splits into strips. A non-quad
+  face at the end only gains the new point, so no cracks open. The new edges
+  become the selection. Needs exactly one selected edge. A loop that would pass
+  through the same face twice is refused (`LoopCrossesItself`; this guard has
+  no test yet because I could not build a valid mesh that triggers it).
 - **obj**: read and write Wavefront OBJ, the plain-text format every 3D tool opens.
 
 ## What `modeler-render` contains today
@@ -133,7 +142,7 @@ inside the web UI.
 
 1. Run the embedding prototypes on real hardware and pick the UI shell.
 2. Box select; pixel-tolerance picking.
-3. More editing operations: bevel, loop cut, subdivision (extrude is done).
+3. More editing operations: bevel, subdivision (extrude and loop cut are done).
 4. Renderer polish: anti-aliasing, smooth shading option, updating only
    changed objects instead of rebuilding all of them.
 5. Native project file format with versioning.

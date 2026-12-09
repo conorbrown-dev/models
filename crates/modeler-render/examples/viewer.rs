@@ -302,6 +302,25 @@ impl ApplicationHandler for App {
                             }
                         }
                     }
+                    Key::Character("l") | Key::Character("L") => {
+                        // Loop cut along the selected edge (Shift: two cuts).
+                        let cuts = if self.modifiers.shift_key() { 2 } else { 1 };
+                        let Some(node) = self.scene.selection().active() else {
+                            return;
+                        };
+                        match modeler_core::loop_cut_selected_edge(
+                            &mut self.scene,
+                            &mut self.history,
+                            node,
+                            cuts,
+                        ) {
+                            Ok(_) => self.refresh_scene(),
+                            Err(e) => {
+                                eprintln!("loop cut: {e}");
+                                return;
+                            }
+                        }
+                    }
                     Key::Named(NamedKey::Escape) => event_loop.exit(),
                     _ => return,
                 }

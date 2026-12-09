@@ -14,6 +14,15 @@ use std::collections::{HashMap, HashSet};
 pub enum EditError {
     /// No faces were given.
     NothingSelected,
+    /// A loop cut needs at least one cut.
+    ZeroCuts,
+    /// The edge given does not exist in the mesh.
+    EdgeNotFound(u32, u32),
+    /// The ring of faces would pass through the same face twice (once along
+    /// each direction), which cannot be split cleanly.
+    LoopCrossesItself,
+    /// The scene-level loop cut wants exactly one selected edge.
+    NeedOneEdge(usize),
     /// A face number does not exist in the mesh.
     FaceOutOfRange(u32),
     /// Every face of a closed surface was chosen, so there is no edge where
@@ -36,6 +45,12 @@ impl std::fmt::Display for EditError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             EditError::NothingSelected => write!(f, "no faces selected"),
+            EditError::ZeroCuts => write!(f, "a loop cut needs at least one cut"),
+            EditError::EdgeNotFound(a, b) => write!(f, "there is no edge between {a} and {b}"),
+            EditError::LoopCrossesItself => write!(f, "the edge loop crosses itself"),
+            EditError::NeedOneEdge(n) => {
+                write!(f, "select exactly one edge to cut (found {n})")
+            }
             EditError::FaceOutOfRange(i) => write!(f, "face {i} does not exist"),
             EditError::WholeSurface => write!(f, "cannot extrude every face of a closed surface"),
             EditError::NonManifoldResult(e) => {
@@ -214,30 +229,287 @@ pub fn extrude_selected_faces(
         .collect();
     let extrusion = extrude_faces_along_normal(&before, &faces, distance)?;
 
+    let kinds: Vec<ElementKind> = faces.iter().map(|&f| ElementKind::Face(f)).collect();
+    commit_mesh_edit(scene, history, node, before, extrusion.mesh.clone(), &kinds)?;
+    Ok(extrusion)
+}
+
+/// Record a mesh change plus "these parts are now selected" as one undo step.
+fn commit_mesh_edit(
+    scene: &mut Scene,
+    history: &mut History,
+    node: NodeId,
+    before: Mesh,
+    after: Mesh,
+    select: &[ElementKind],
+) -> Result<(), EditError> {
     let old_selection = scene.selection().clone();
     let mut new_selection = old_selection.without_elements();
-    for &f in &faces {
-        new_selection = new_selection.with_element(
-            Element {
-                node,
-                kind: ElementKind::Face(f),
-            },
-            SelectOp::Add,
-        );
+    for &kind in select {
+        new_selection = new_selection.with_element(Element { node, kind }, SelectOp::Add);
     }
     let command = Command::Group(vec![
         Command::SetMesh {
             id: node,
             before,
-            after: extrusion.mesh.clone(),
+            after,
         },
         Command::SetSelection {
             before: old_selection,
             after: new_selection,
         },
     ]);
-    history.execute(scene, command).map_err(EditError::Scene)?;
-    Ok(extrusion)
+    history.execute(scene, command).map_err(EditError::Scene)
+}
+
+/// The outcome of a loop cut.
+#[derive(Clone, Debug)]
+pub struct LoopCut {
+    pub mesh: Mesh,
+    /// The points added along the cut edges.
+    pub new_vertices: Vec<u32>,
+    /// The new edges running around the loop (one set per cut).
+    pub new_edges: Vec<(u32, u32)>,
+}
+
+/// New points on one edge, with the (start, end) direction they run in.
+type CutPoints = ((u32, u32), Vec<u32>);
+
+fn key(a: u32, b: u32) -> (u32, u32) {
+    if a < b {
+        (a, b)
+    } else {
+        (b, a)
+    }
+}
+
+/// One quad the loop passes through: the edge it enters by and the edge on
+/// the far side it leaves by. Both are stored with matching direction, so
+/// "start" on one side corresponds to "start" on the other.
+struct Step {
+    face: usize,
+    entering: (u32, u32),
+    opposite: (u32, u32),
+}
+
+/// Which corner of a quad starts the given edge (in either direction).
+fn quad_rotation(corners: &[u32], edge: (u32, u32)) -> Option<usize> {
+    (0..4).find(|&i| {
+        let (p, q) = (corners[i], corners[(i + 1) % 4]);
+        (p, q) == edge || (q, p) == edge
+    })
+}
+
+/// Walk from an edge across quads, always leaving by the opposite side.
+/// Returns true if it came back around to the starting edge.
+fn walk(
+    mesh: &Mesh,
+    faces_of: &HashMap<(u32, u32), Vec<usize>>,
+    start: (u32, u32),
+    first_face: usize,
+    visited: &mut HashSet<usize>,
+    steps: &mut Vec<Step>,
+    loop_edges: &mut Vec<(u32, u32)>,
+) -> Result<bool, EditError> {
+    let (mut cur, mut face) = (start, first_face);
+    loop {
+        let c = &mesh.faces[face];
+        if c.len() != 4 {
+            return Ok(false);
+        }
+        if !visited.insert(face) {
+            return Err(EditError::LoopCrossesItself);
+        }
+        let i = quad_rotation(c, cur).expect("the face was found through this edge");
+        let (p, r, s) = (c[i], c[(i + 2) % 4], c[(i + 3) % 4]);
+        let opposite = if p == cur.0 { (s, r) } else { (r, s) };
+        steps.push(Step {
+            face,
+            entering: cur,
+            opposite,
+        });
+        if key(opposite.0, opposite.1) == key(start.0, start.1) {
+            return Ok(true);
+        }
+        loop_edges.push(opposite);
+        match faces_of[&key(opposite.0, opposite.1)]
+            .iter()
+            .copied()
+            .find(|&f| f != face)
+        {
+            None => return Ok(false),
+            Some(next) => {
+                cur = opposite;
+                face = next;
+            }
+        }
+    }
+}
+
+/// Cut a ring of faces in two (or more) along the given edge.
+///
+/// From the chosen edge, step into each face beside it and leave by the edge
+/// on the opposite side; keep going until the loop closes up or runs into an
+/// open border or a face that is not four-sided. Every edge crossed gets
+/// `cuts` new points, evenly spaced, and every four-sided face on the way is
+/// split into `cuts + 1` strips.
+///
+/// A face that is not four-sided at the end of the loop is not split; it just
+/// gains the new point on its edge, so no cracks open up in the surface.
+/// The first piece of each split face keeps the old face number; the other
+/// pieces are added at the end.
+pub fn loop_cut(mesh: &Mesh, edge: (u32, u32), cuts: u32) -> Result<LoopCut, EditError> {
+    if cuts == 0 {
+        return Err(EditError::ZeroCuts);
+    }
+    HalfEdgeMesh::from_mesh(mesh).map_err(EditError::BadMesh)?;
+    let mut faces_of: HashMap<(u32, u32), Vec<usize>> = HashMap::new();
+    for (fi, c) in mesh.faces.iter().enumerate() {
+        for i in 0..c.len() {
+            faces_of
+                .entry(key(c[i], c[(i + 1) % c.len()]))
+                .or_default()
+                .push(fi);
+        }
+    }
+    let start_faces = faces_of
+        .get(&key(edge.0, edge.1))
+        .ok_or(EditError::EdgeNotFound(edge.0, edge.1))?
+        .clone();
+
+    let mut visited = HashSet::new();
+    let mut steps = Vec::new();
+    let mut loop_edges = vec![edge];
+    for &first in &start_faces {
+        let closed = walk(
+            mesh,
+            &faces_of,
+            edge,
+            first,
+            &mut visited,
+            &mut steps,
+            &mut loop_edges,
+        )?;
+        if closed {
+            break;
+        }
+    }
+
+    // New points along every crossed edge, remembered with the direction
+    // they were laid out in.
+    let mut out = mesh.clone();
+    let mut cut_points: HashMap<(u32, u32), CutPoints> = HashMap::new();
+    let mut new_vertices = Vec::new();
+    for &(s, e) in &loop_edges {
+        let (a, b) = (mesh.positions[s as usize], mesh.positions[e as usize]);
+        let mut points = Vec::new();
+        for k in 1..=cuts {
+            let t = k as f32 / (cuts + 1) as f32;
+            out.positions.push(a + (b - a) * t);
+            points.push((out.positions.len() - 1) as u32);
+        }
+        new_vertices.extend(&points);
+        cut_points.insert(key(s, e), ((s, e), points));
+    }
+    let along = |from: u32, e: (u32, u32)| -> Vec<u32> {
+        let ((start, _), points) = &cut_points[&key(e.0, e.1)];
+        if *start == from {
+            points.clone()
+        } else {
+            points.iter().rev().copied().collect()
+        }
+    };
+
+    // Split the four-sided faces on the loop.
+    let split: HashSet<usize> = steps.iter().map(|s| s.face).collect();
+    let mut appended = Vec::new();
+    let mut new_edges = Vec::new();
+    let n = cuts as usize;
+    for step in &steps {
+        let c = &mesh.faces[step.face];
+        let i = quad_rotation(c, step.entering).expect("the loop passes through this face");
+        let (p, q, r, s) = (c[i], c[(i + 1) % 4], c[(i + 2) % 4], c[(i + 3) % 4]);
+        let mut near = vec![p];
+        near.extend(along(p, step.entering));
+        near.push(q);
+        let mut far = vec![s];
+        far.extend(along(s, step.opposite));
+        far.push(r);
+        for k in 0..=n {
+            let piece = vec![near[k], near[k + 1], far[k + 1], far[k]];
+            if k == 0 {
+                out.faces[step.face] = piece;
+            } else {
+                appended.push(piece);
+            }
+        }
+        for k in 1..=n {
+            new_edges.push((near[k], far[k]));
+        }
+    }
+    // Other faces touching a cut edge just gain the new points.
+    for (fi, c) in mesh.faces.iter().enumerate() {
+        if split.contains(&fi) {
+            continue;
+        }
+        let mut corners = Vec::new();
+        let mut changed = false;
+        for i in 0..c.len() {
+            let (a, b) = (c[i], c[(i + 1) % c.len()]);
+            corners.push(a);
+            if cut_points.contains_key(&key(a, b)) {
+                changed = true;
+                corners.extend(along(a, (a, b)));
+            }
+        }
+        if changed {
+            out.faces[fi] = corners;
+        }
+    }
+    out.faces.extend(appended);
+
+    HalfEdgeMesh::from_mesh(&out).map_err(EditError::NonManifoldResult)?;
+    Ok(LoopCut {
+        mesh: out,
+        new_vertices,
+        new_edges,
+    })
+}
+
+/// Loop cut along the one edge selected on `node`, as one undo step. The new
+/// edges around the loop become the selection.
+pub fn loop_cut_selected_edge(
+    scene: &mut Scene,
+    history: &mut History,
+    node: NodeId,
+    cuts: u32,
+) -> Result<LoopCut, EditError> {
+    let before = scene
+        .get(node)
+        .ok_or(EditError::Scene(SceneError::NoSuchNode(node)))?
+        .mesh
+        .clone()
+        .ok_or(EditError::Scene(SceneError::NoMesh(node)))?;
+    let edges: Vec<(u32, u32)> = scene
+        .selection()
+        .elements()
+        .filter(|e| e.node == node)
+        .filter_map(|e| match e.kind {
+            ElementKind::Edge(a, b) => Some((a, b)),
+            _ => None,
+        })
+        .collect();
+    if edges.len() != 1 {
+        return Err(EditError::NeedOneEdge(edges.len()));
+    }
+    let cut = loop_cut(&before, edges[0], cuts)?;
+    let kinds: Vec<ElementKind> = cut
+        .new_edges
+        .iter()
+        .map(|&(a, b)| ElementKind::edge(a, b))
+        .collect();
+    commit_mesh_edit(scene, history, node, before, cut.mesh.clone(), &kinds)?;
+    Ok(cut)
 }
 
 #[cfg(test)]
@@ -487,6 +759,222 @@ mod tests {
             // Only the AddNode is on the undo stack.
             assert!(history.undo(&mut scene).unwrap());
             assert!(!history.can_undo());
+        }
+    }
+}
+
+#[cfg(test)]
+mod loop_cut_tests {
+    use super::*;
+    use crate::primitives::cuboid;
+
+    const EPS: f32 = 1e-4;
+
+    fn cube() -> Mesh {
+        cuboid(Vec3::new(2.0, 2.0, 2.0))
+    }
+    fn euler(m: &Mesh) -> i64 {
+        HalfEdgeMesh::from_mesh(m).unwrap().euler_characteristic()
+    }
+    /// 3x3 grid of quads in the ground plane, 4x4 points.
+    fn grid() -> Mesh {
+        let mut m = Mesh::new();
+        for z in 0..4 {
+            for x in 0..4 {
+                m.positions.push(Vec3::new(x as f32, 0.0, z as f32));
+            }
+        }
+        for z in 0..3u32 {
+            for x in 0..3u32 {
+                let i = z * 4 + x;
+                m.faces.push(vec![i, i + 4, i + 5, i + 1]);
+            }
+        }
+        m
+    }
+
+    #[test]
+    fn one_cut_around_a_cube() {
+        let lc = loop_cut(&cube(), (0, 1), 1).unwrap();
+        assert_eq!(lc.new_vertices.len(), 4);
+        assert_eq!(lc.mesh.positions.len(), 12);
+        assert_eq!(lc.mesh.faces.len(), 10);
+        assert!(lc.mesh.is_closed());
+        assert_eq!(euler(&lc.mesh), 2);
+        assert_eq!(lc.new_edges.len(), 4);
+        // Cutting flat faces changes no shape.
+        assert!((lc.mesh.signed_volume() - 8.0).abs() < EPS);
+        // The new points sit in the middle of the x edges.
+        for &v in &lc.new_vertices {
+            assert!(lc.mesh.positions[v as usize].x.abs() < EPS);
+        }
+    }
+
+    #[test]
+    fn same_loop_from_any_edge_of_it() {
+        let a = loop_cut(&cube(), (0, 1), 1).unwrap();
+        let b = loop_cut(&cube(), (7, 6), 1).unwrap();
+        assert_eq!(a.mesh.faces.len(), b.mesh.faces.len());
+        assert_eq!(a.mesh.positions.len(), b.mesh.positions.len());
+    }
+
+    #[test]
+    fn several_cuts_are_evenly_spaced_and_lie_flat() {
+        let lc = loop_cut(&cube(), (0, 1), 2).unwrap();
+        assert_eq!(lc.mesh.positions.len(), 8 + 8);
+        assert_eq!(lc.mesh.faces.len(), 6 + 8);
+        assert!(lc.mesh.is_closed());
+        assert_eq!(euler(&lc.mesh), 2);
+        assert!((lc.mesh.signed_volume() - 8.0).abs() < EPS);
+        // Each cut line stays in one plane across x: both ends share an x,
+        // and the two cuts are at one third and two thirds along the edge.
+        let mut xs = Vec::new();
+        for &(a, b) in &lc.new_edges {
+            let (pa, pb) = (lc.mesh.positions[a as usize], lc.mesh.positions[b as usize]);
+            assert!((pa.x - pb.x).abs() < EPS, "cut line is slanted");
+            xs.push(pa.x);
+        }
+        for x in xs {
+            assert!((x.abs() - 1.0 / 3.0).abs() < EPS, "bad spacing {x}");
+        }
+    }
+
+    #[test]
+    fn open_loop_across_a_grid() {
+        // Edge between points 5 and 6 runs along x through the middle row...
+        // cutting it crosses all three quads of the column.
+        let lc = loop_cut(&grid(), (5, 6), 1).unwrap();
+        assert_eq!(lc.new_vertices.len(), 4);
+        assert_eq!(lc.mesh.faces.len(), 9 + 3);
+        assert_eq!(euler(&lc.mesh), 1);
+        assert!(!lc.mesh.is_closed());
+    }
+
+    #[test]
+    fn spacing_follows_the_same_direction_on_every_edge() {
+        let lc = loop_cut(&grid(), (5, 6), 2).unwrap();
+        // The edge runs along x, so the cut lines run along z: both ends
+        // share an x, and the two lines sit a third and two thirds along.
+        for &(a, b) in &lc.new_edges {
+            let (pa, pb) = (lc.mesh.positions[a as usize], lc.mesh.positions[b as usize]);
+            assert!((pa.x - pb.x).abs() < EPS, "cut line is slanted");
+            let f = pa.x.fract();
+            assert!((f - 1.0 / 3.0).abs() < EPS || (f - 2.0 / 3.0).abs() < EPS);
+        }
+    }
+
+    #[test]
+    fn stops_at_a_triangle_without_leaving_a_crack() {
+        let mut m = Mesh::new();
+        m.positions = vec![
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(1.0, 0.0, 1.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(0.5, 0.0, -1.0),
+        ];
+        // The quad and the triangle meet on the edge between 0 and 1.
+        m.faces = vec![vec![0, 3, 2, 1], vec![0, 1, 4]];
+        let lc = loop_cut(&m, (0, 1), 1).unwrap();
+        assert_eq!(lc.mesh.faces.len(), 3);
+        assert_eq!(lc.mesh.faces[1].len(), 4, "triangle gains the new point");
+        assert_eq!(euler(&lc.mesh), 1);
+    }
+
+    #[test]
+    fn errors() {
+        assert_eq!(
+            loop_cut(&cube(), (0, 1), 0).unwrap_err(),
+            EditError::ZeroCuts
+        );
+        // 0 and 2 are opposite corners of the back face: not an edge.
+        assert_eq!(
+            loop_cut(&cube(), (0, 2), 1).unwrap_err(),
+            EditError::EdgeNotFound(0, 2)
+        );
+    }
+
+    mod through_history {
+        use super::*;
+        use crate::scene::Node;
+
+        fn setup() -> (Scene, History, NodeId) {
+            let mut scene = Scene::new();
+            let mut history = History::new();
+            let id = scene.allocate_id();
+            history
+                .execute(
+                    &mut scene,
+                    Command::AddNode(Node {
+                        id,
+                        name: "Cube".into(),
+                        parent: None,
+                        transform: crate::math::Transform::IDENTITY,
+                        mesh: Some(cube()),
+                    }),
+                )
+                .unwrap();
+            (scene, history, id)
+        }
+
+        fn select_edge(scene: &mut Scene, history: &mut History, id: NodeId, a: u32, b: u32) {
+            let after = scene
+                .selection()
+                .with_node(id, SelectOp::Replace)
+                .with_element(
+                    Element {
+                        node: id,
+                        kind: ElementKind::edge(a, b),
+                    },
+                    SelectOp::Add,
+                );
+            history.select(scene, after).unwrap();
+        }
+
+        #[test]
+        fn cut_selects_the_new_loop_and_undoes_in_one_step() {
+            let (mut scene, mut history, id) = setup();
+            select_edge(&mut scene, &mut history, id, 0, 1);
+            let mesh_before = scene.get(id).unwrap().mesh.clone();
+            let sel_before = scene.selection().clone();
+
+            let lc = loop_cut_selected_edge(&mut scene, &mut history, id, 1).unwrap();
+            assert_eq!(scene.get(id).unwrap().mesh.as_ref().unwrap(), &lc.mesh);
+            assert_eq!(scene.selection().elements().count(), 4);
+            for &(a, b) in &lc.new_edges {
+                assert!(scene.selection().contains_element(Element {
+                    node: id,
+                    kind: ElementKind::edge(a, b)
+                }));
+            }
+
+            history.undo(&mut scene).unwrap();
+            assert_eq!(scene.get(id).unwrap().mesh, mesh_before);
+            assert_eq!(scene.selection(), &sel_before);
+            history.redo(&mut scene).unwrap();
+            assert_eq!(scene.get(id).unwrap().mesh.as_ref().unwrap(), &lc.mesh);
+        }
+
+        #[test]
+        fn needs_exactly_one_edge() {
+            let (mut scene, mut history, id) = setup();
+            assert_eq!(
+                loop_cut_selected_edge(&mut scene, &mut history, id, 1).unwrap_err(),
+                EditError::NeedOneEdge(0)
+            );
+            select_edge(&mut scene, &mut history, id, 0, 1);
+            let two = scene.selection().with_element(
+                Element {
+                    node: id,
+                    kind: ElementKind::edge(2, 3),
+                },
+                SelectOp::Add,
+            );
+            history.select(&mut scene, two).unwrap();
+            assert_eq!(
+                loop_cut_selected_edge(&mut scene, &mut history, id, 1).unwrap_err(),
+                EditError::NeedOneEdge(2)
+            );
         }
     }
 }

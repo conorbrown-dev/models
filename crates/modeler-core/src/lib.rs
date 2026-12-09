@@ -14,7 +14,8 @@ pub mod scene;
 pub mod selection;
 
 pub use edit::{
-    extrude_faces, extrude_faces_along_normal, extrude_selected_faces, EditError, Extrusion,
+    extrude_faces, extrude_faces_along_normal, extrude_selected_faces, loop_cut,
+    loop_cut_selected_edge, EditError, Extrusion, LoopCut,
 };
 pub use halfedge::{FaceId, HalfEdgeError, HalfEdgeId, HalfEdgeMesh, VertexId};
 pub use history::{Command, History};
