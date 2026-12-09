@@ -2,6 +2,8 @@
 # Build the WebAssembly viewport into www/pkg, then serve www/ and open
 # http://localhost:8080 in a browser with WebGPU (recent Chrome/Edge, or Safari 26+).
 #
+# On Windows use build.ps1 instead.
+#
 # One-time setup:
 #   rustup target add wasm32-unknown-unknown
 #   cargo install wasm-bindgen-cli --version 0.2.130 --locked   # must match Cargo.lock
