@@ -21,7 +21,9 @@ if (-not (rustup target list --installed | Select-String "wasm32-unknown-unknown
 }
 
 # The tool's version must match the wasm-bindgen version in Cargo.lock.
-$wanted = (Select-String -Path Cargo.lock -Pattern '(?s)name = "wasm-bindgen"\r?\nversion = "([^"]+)"').Matches[0].Groups[1].Value
+$lock = Get-Content Cargo.lock -Raw
+if ($lock -notmatch 'name = "wasm-bindgen"\r?\nversion = "([^"]+)"') { throw "Could not find the wasm-bindgen version in Cargo.lock" }
+$wanted = $Matches[1]
 $have = $null
 if (Get-Command wasm-bindgen -ErrorAction SilentlyContinue) {
   $have = ((wasm-bindgen --version) -split " ")[1]
