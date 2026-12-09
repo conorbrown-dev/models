@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/modeler-core"]
+members = ["crates/modeler-core", "crates/modeler-render"]
 
 [workspace.package]
 version = "0.1.0"

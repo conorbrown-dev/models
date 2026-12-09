@@ -1,0 +1,16 @@
+[package]
+name = "modeler-render"
+description = "wgpu viewport renderer for the modeler: orbit camera, grid, shaded and wireframe meshes"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+modeler-core = { path = "../modeler-core" }
+wgpu = "31"
+bytemuck = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+pollster = "1"
+winit = "0.30"
+image = { version = "0.25", default-features = false, features = ["png"] }

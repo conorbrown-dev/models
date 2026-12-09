@@ -1,0 +1,527 @@
+//! The viewport renderer. Hand it a scene, a camera and a texture to draw
+//! into; it draws meshes (shaded, as wireframe, or both) and a ground grid.
+
+use crate::camera::OrbitCamera;
+use bytemuck::{Pod, Zeroable};
+use modeler_core::{Mat4, Mesh, Scene, Vec3};
+use std::collections::BTreeSet;
+use wgpu::util::DeviceExt;
+
+const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+
+/// How meshes are drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DisplayMode {
+    /// Lit, filled surfaces.
+    Solid,
+    /// Edges only; you can see through the objects.
+    Wireframe,
+    /// Lit surfaces with their edges drawn on top, as in edit mode.
+    SolidWithWireframe,
+}
+
+#[derive(Clone, Debug)]
+pub struct ViewportSettings {
+    pub mode: DisplayMode,
+    pub show_grid: bool,
+    /// Background colour, linear RGB.
+    pub background: [f64; 3],
+}
+
+impl Default for ViewportSettings {
+    fn default() -> Self {
+        Self {
+            mode: DisplayMode::SolidWithWireframe,
+            show_grid: true,
+            background: [0.045, 0.047, 0.055],
+        }
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct Vertex {
+    position: [f32; 3],
+    normal: [f32; 3],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct CameraUniform {
+    view_proj: [f32; 16],
+    eye: [f32; 4],
+    light_dir: [f32; 4],
+    wire_color: [f32; 4],
+    grid: [f32; 4],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct ObjectUniform {
+    model: [f32; 16],
+    normal_matrix: [f32; 16],
+    color: [f32; 4],
+}
+
+/// One mesh living on the GPU.
+struct GpuObject {
+    solid: wgpu::Buffer,
+    solid_vertices: u32,
+    wire: wgpu::Buffer,
+    wire_vertices: u32,
+    bind_group: wgpu::BindGroup,
+}
+
+struct DepthTarget {
+    view: wgpu::TextureView,
+    size: (u32, u32),
+}
+
+pub struct Renderer {
+    pub(crate) device: wgpu::Device,
+    pub(crate) queue: wgpu::Queue,
+    camera_buffer: wgpu::Buffer,
+    camera_bind_group: wgpu::BindGroup,
+    object_layout: wgpu::BindGroupLayout,
+    solid_pipeline: wgpu::RenderPipeline,
+    wire_pipeline: wgpu::RenderPipeline,
+    grid_pipeline: wgpu::RenderPipeline,
+    objects: Vec<GpuObject>,
+    depth: Option<DepthTarget>,
+    pub(crate) target_format: wgpu::TextureFormat,
+}
+
+impl Renderer {
+    /// `target_format` must match the textures you will render into. Pass the
+    /// window surface's format, or an sRGB format such as `Rgba8UnormSrgb`
+    /// for offscreen images so colours match what a window would show.
+    pub fn new(
+        device: wgpu::Device,
+        queue: wgpu::Queue,
+        target_format: wgpu::TextureFormat,
+    ) -> Self {
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("viewport shader"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("shader.wgsl").into()),
+        });
+
+        let uniform_entry = |visibility| wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        };
+        let camera_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("camera layout"),
+            entries: &[uniform_entry(
+                wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
+            )],
+        });
+        let object_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("object layout"),
+            entries: &[uniform_entry(
+                wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
+            )],
+        });
+
+        let camera_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("camera uniform"),
+            size: std::mem::size_of::<CameraUniform>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let camera_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("camera bind group"),
+            layout: &camera_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: camera_buffer.as_entire_binding(),
+            }],
+        });
+
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("viewport pipeline layout"),
+            bind_group_layouts: &[Some(&camera_layout), Some(&object_layout)],
+            immediate_size: 0,
+        });
+
+        // The grid only needs the camera, not any object.
+        let grid_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("grid pipeline layout"),
+            bind_group_layouts: &[Some(&camera_layout)],
+            immediate_size: 0,
+        });
+
+        let solid_buffers = [wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<Vertex>() as u64,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3],
+        }];
+        let wire_buffers = [wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<[f32; 3]>() as u64,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &wgpu::vertex_attr_array![0 => Float32x3],
+        }];
+
+        let make_pipeline = |label: &str,
+                             layout: &wgpu::PipelineLayout,
+                             vs: &str,
+                             fs: &str,
+                             buffers: &[wgpu::VertexBufferLayout],
+                             topology: wgpu::PrimitiveTopology,
+                             depth_write: bool,
+                             bias: wgpu::DepthBiasState,
+                             blend: Option<wgpu::BlendState>| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some(vs),
+                    compilation_options: Default::default(),
+                    buffers: &buffers.iter().cloned().map(Some).collect::<Vec<_>>(),
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some(fs),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: target_format,
+                        blend,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                primitive: wgpu::PrimitiveState {
+                    topology,
+                    // Both sides of a surface are drawn; the shader tints the
+                    // inside so inside-out meshes are obvious.
+                    cull_mode: None,
+                    ..Default::default()
+                },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: DEPTH_FORMAT,
+                    depth_write_enabled: Some(depth_write),
+                    depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                    stencil: Default::default(),
+                    bias,
+                }),
+                multisample: wgpu::MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+
+        // Surfaces are pushed slightly back in depth so that wireframe lines
+        // drawn exactly on them win the depth test instead of flickering.
+        let push_back = wgpu::DepthBiasState {
+            constant: 2,
+            slope_scale: 1.0,
+            clamp: 0.0,
+        };
+        let solid_pipeline = make_pipeline(
+            "solid",
+            &layout,
+            "vs_solid",
+            "fs_solid",
+            &solid_buffers,
+            wgpu::PrimitiveTopology::TriangleList,
+            true,
+            push_back,
+            None,
+        );
+        let wire_pipeline = make_pipeline(
+            "wire",
+            &layout,
+            "vs_wire",
+            "fs_wire",
+            &wire_buffers,
+            wgpu::PrimitiveTopology::LineList,
+            true,
+            wgpu::DepthBiasState::default(),
+            None,
+        );
+        let grid_pipeline = make_pipeline(
+            "grid",
+            &grid_layout,
+            "vs_grid",
+            "fs_grid",
+            &[],
+            wgpu::PrimitiveTopology::TriangleList,
+            false,
+            wgpu::DepthBiasState::default(),
+            Some(wgpu::BlendState::ALPHA_BLENDING),
+        );
+
+        Self {
+            device,
+            queue,
+            camera_buffer,
+            camera_bind_group,
+            object_layout,
+            solid_pipeline,
+            wire_pipeline,
+            grid_pipeline,
+            objects: Vec::new(),
+            depth: None,
+            target_format,
+        }
+    }
+
+    /// Rebuild the GPU copy of every mesh in the scene. Call this after the
+    /// scene changes. (Later this will update only what changed.)
+    pub fn set_scene(&mut self, scene: &Scene) {
+        self.objects.clear();
+        for node in scene.nodes() {
+            let Some(mesh) = &node.mesh else { continue };
+            let Ok(model) = scene.world_matrix(node.id) else {
+                continue;
+            };
+            let solid = solid_vertices(mesh);
+            let wire = wire_vertices(mesh);
+            if solid.is_empty() {
+                continue;
+            }
+            // Directions need the inverse-transpose of the model matrix,
+            // otherwise an unevenly stretched object is lit wrongly.
+            let normal_matrix = model.inverse().map(|inv| transpose(&inv)).unwrap_or(model);
+            let uniform = ObjectUniform {
+                model: model.m,
+                normal_matrix: normal_matrix.m,
+                color: palette(node.id.0),
+            };
+            let uniform_buffer =
+                self.device
+                    .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                        label: Some("object uniform"),
+                        contents: bytemuck::bytes_of(&uniform),
+                        usage: wgpu::BufferUsages::UNIFORM,
+                    });
+            let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("object bind group"),
+                layout: &self.object_layout,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: uniform_buffer.as_entire_binding(),
+                }],
+            });
+            let solid_buffer = self
+                .device
+                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("solid vertices"),
+                    contents: bytemuck::cast_slice(&solid),
+                    usage: wgpu::BufferUsages::VERTEX,
+                });
+            let wire_buffer = self
+                .device
+                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("wire vertices"),
+                    contents: bytemuck::cast_slice(&wire),
+                    usage: wgpu::BufferUsages::VERTEX,
+                });
+            self.objects.push(GpuObject {
+                solid: solid_buffer,
+                solid_vertices: solid.len() as u32,
+                wire: wire_buffer,
+                wire_vertices: wire.len() as u32,
+                bind_group,
+            });
+        }
+    }
+
+    /// Draw one frame into `target`, which must be `size` pixels and use the
+    /// format given to [`Renderer::new`].
+    pub fn render(
+        &mut self,
+        target: &wgpu::TextureView,
+        size: (u32, u32),
+        camera: &OrbitCamera,
+        settings: &ViewportSettings,
+    ) {
+        let size = (size.0.max(1), size.1.max(1));
+        self.ensure_depth(size);
+        self.write_camera(size, camera, settings);
+
+        let depth = self.depth.as_ref().expect("created above");
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("viewport frame"),
+            });
+        {
+            let [r, g, b] = settings.background;
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("viewport pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: target,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color { r, g, b, a: 1.0 }),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &depth.view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Discard,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_bind_group(0, &self.camera_bind_group, &[]);
+
+            if settings.mode != DisplayMode::Wireframe {
+                pass.set_pipeline(&self.solid_pipeline);
+                for object in &self.objects {
+                    pass.set_bind_group(1, &object.bind_group, &[]);
+                    pass.set_vertex_buffer(0, object.solid.slice(..));
+                    pass.draw(0..object.solid_vertices, 0..1);
+                }
+            }
+            if settings.mode != DisplayMode::Solid {
+                pass.set_pipeline(&self.wire_pipeline);
+                for object in &self.objects {
+                    pass.set_bind_group(1, &object.bind_group, &[]);
+                    pass.set_vertex_buffer(0, object.wire.slice(..));
+                    pass.draw(0..object.wire_vertices, 0..1);
+                }
+            }
+            if settings.show_grid {
+                pass.set_pipeline(&self.grid_pipeline);
+                pass.draw(0..6, 0..1);
+            }
+        }
+        self.queue.submit(Some(encoder.finish()));
+    }
+
+    fn ensure_depth(&mut self, size: (u32, u32)) {
+        if self.depth.as_ref().is_some_and(|d| d.size == size) {
+            return;
+        }
+        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("viewport depth"),
+            size: wgpu::Extent3d {
+                width: size.0,
+                height: size.1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: DEPTH_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        self.depth = Some(DepthTarget {
+            view: texture.create_view(&Default::default()),
+            size,
+        });
+    }
+
+    fn write_camera(&self, size: (u32, u32), camera: &OrbitCamera, settings: &ViewportSettings) {
+        let aspect = size.0 as f32 / size.1 as f32;
+        let eye = camera.eye();
+        // A lamp that rides along with the camera: up and to the left of
+        // where it is looking, so surfaces always get some shading depth.
+        let light =
+            (camera.forward() * -1.0 + camera.up() * 0.6 - camera.right() * 0.5).normalized();
+        let wire_color = if settings.mode == DisplayMode::Wireframe {
+            [0.85, 0.87, 0.9, 1.0]
+        } else {
+            [0.03, 0.03, 0.04, 1.0]
+        };
+        // The grid fades out well before the camera's far plane, and is
+        // centred under the camera's target (snapped to whole hundreds, so
+        // the lines never appear to slide when the view pans).
+        let fade = (camera.distance * 14.0).max(60.0);
+        let snap = |v: f32| (v / 100.0).round() * 100.0;
+        let uniform = CameraUniform {
+            view_proj: camera.view_projection(aspect).m,
+            eye: [eye.x, eye.y, eye.z, 1.0],
+            light_dir: [light.x, light.y, light.z, 0.0],
+            wire_color,
+            grid: [
+                fade * 1.3,
+                fade,
+                snap(camera.target.x),
+                snap(camera.target.z),
+            ],
+        };
+        self.queue
+            .write_buffer(&self.camera_buffer, 0, bytemuck::bytes_of(&uniform));
+    }
+}
+
+/// Split every polygon into triangles, giving each corner its face's own
+/// direction so flat faces look flat (the faceted look modelers start with).
+fn solid_vertices(mesh: &Mesh) -> Vec<Vertex> {
+    let mut out = Vec::new();
+    for (i, face) in mesh.faces.iter().enumerate() {
+        let n = mesh.face_normal(i);
+        let normal = [n.x, n.y, n.z];
+        let at = |c: u32| {
+            let p: Vec3 = mesh.positions[c as usize];
+            Vertex {
+                position: [p.x, p.y, p.z],
+                normal,
+            }
+        };
+        for k in 1..face.len().saturating_sub(1) {
+            out.push(at(face[0]));
+            out.push(at(face[k]));
+            out.push(at(face[k + 1]));
+        }
+    }
+    out
+}
+
+/// Every distinct edge as a pair of points. An edge shared by two faces is
+/// listed once, otherwise it would be drawn twice.
+fn wire_vertices(mesh: &Mesh) -> Vec<[f32; 3]> {
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    for face in &mesh.faces {
+        for i in 0..face.len() {
+            let (a, b) = (face[i], face[(i + 1) % face.len()]);
+            if seen.insert((a.min(b), a.max(b))) {
+                for c in [a, b] {
+                    let p = mesh.positions[c as usize];
+                    out.push([p.x, p.y, p.z]);
+                }
+            }
+        }
+    }
+    out
+}
+
+fn transpose(m: &Mat4) -> Mat4 {
+    let mut out = [0.0; 16];
+    for c in 0..4 {
+        for r in 0..4 {
+            out[c * 4 + r] = m.m[r * 4 + c];
+        }
+    }
+    Mat4 { m: out }
+}
+
+/// A gentle colour per object so neighbours are easy to tell apart.
+fn palette(index: u32) -> [f32; 4] {
+    const COLORS: [[f32; 4]; 6] = [
+        [0.62, 0.64, 0.68, 1.0],
+        [0.80, 0.55, 0.38, 1.0],
+        [0.42, 0.62, 0.80, 1.0],
+        [0.55, 0.75, 0.50, 1.0],
+        [0.78, 0.50, 0.65, 1.0],
+        [0.80, 0.74, 0.40, 1.0],
+    ];
+    COLORS[index as usize % COLORS.len()]
+}
