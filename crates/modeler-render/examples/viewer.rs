@@ -4,6 +4,7 @@
 //!   scroll wheel               zoom        1 / 2 / 3   solid, wireframe, both
 //!   click                      select      shift/ctrl + click   add / toggle
 //!   Ctrl+Z / Ctrl+Shift+Z     undo / redo
+//!   Ctrl+S / Ctrl+O           save / reopen the project file (viewer [file])
 //!   O / V / E / F              pick objects / points / edges / faces
 //!   H                          frame all   G           toggle grid
 //!   M / R / C                  move / rotate / scale handles (press again to hide);
@@ -53,6 +54,8 @@ struct App {
     press_at: (f64, f64),
     modifiers: ModifiersState,
     last_cursor: (f64, f64),
+    /// The project file this scene was loaded from or last saved to.
+    file: std::path::PathBuf,
 }
 
 impl App {
@@ -75,6 +78,7 @@ impl App {
             press_at: (0.0, 0.0),
             modifiers: ModifiersState::empty(),
             last_cursor: (0.0, 0.0),
+            file: std::path::PathBuf::from("untitled.modeler"),
         }
     }
 
@@ -207,10 +211,38 @@ impl App {
         self.update_title();
     }
 
+    /// Ctrl+S: write the scene to the project file.
+    fn save_project(&mut self) {
+        match modeler_core::project::save_file(&self.scene, &self.file) {
+            Ok(()) => println!("saved {}", self.file.display()),
+            Err(e) => eprintln!("could not save {}: {e}", self.file.display()),
+        }
+        self.update_title();
+    }
+
+    /// Ctrl+O (and the command line): replace the scene with the file's.
+    /// Undo history and selection start fresh; a bad file changes nothing.
+    fn open_project(&mut self, path: std::path::PathBuf) {
+        match modeler_core::project::load_file(&path) {
+            Ok(scene) => {
+                println!("opened {}", path.display());
+                self.scene = scene;
+                self.history = History::new();
+                self.session = None;
+                self.hover = None;
+                self.file = path;
+                self.refresh_scene();
+            }
+            Err(e) => eprintln!("could not open {}: {e}", path.display()),
+        }
+        self.update_title();
+    }
+
     fn update_title(&self) {
         if let Some(gfx) = &self.gfx {
             gfx.window.set_title(&format!(
-                "modeler viewport - picking {:?}{}{}",
+                "modeler viewport - {} - picking {:?}{}{}",
+                self.file.display(),
                 self.pick_mode,
                 if self.box_mode { " - box select" } else { "" },
                 if self.box_mode && self.xray {
@@ -459,6 +491,12 @@ impl ApplicationHandler for App {
                     Key::Character("1") => self.settings.mode = DisplayMode::Solid,
                     Key::Character("2") => self.settings.mode = DisplayMode::Wireframe,
                     Key::Character("3") => self.settings.mode = DisplayMode::SolidWithWireframe,
+                    Key::Character("o") | Key::Character("O")
+                        if self.modifiers.control_key() || self.modifiers.super_key() =>
+                    {
+                        let path = self.file.clone();
+                        self.open_project(path);
+                    }
                     Key::Character("o") | Key::Character("O") => {
                         self.set_pick_mode(PickMode::Object)
                     }
@@ -525,6 +563,11 @@ impl ApplicationHandler for App {
                                 return;
                             }
                         }
+                    }
+                    Key::Character("s") | Key::Character("S")
+                        if self.modifiers.control_key() || self.modifiers.super_key() =>
+                    {
+                        self.save_project();
                     }
                     Key::Character("s") | Key::Character("S") => {
                         // Smooth the active object (Catmull-Clark subdivision).
@@ -597,11 +640,14 @@ impl ApplicationHandler for App {
 }
 
 fn main() {
+    let mut app = App::new();
+    // `viewer some.modeler` opens that file at startup.
+    if let Some(path) = std::env::args_os().nth(1) {
+        app.open_project(path.into());
+    }
     let event_loop = EventLoop::new().expect("could not start the event loop");
     event_loop.set_control_flow(ControlFlow::Wait);
-    event_loop
-        .run_app(&mut App::new())
-        .expect("event loop failed");
+    event_loop.run_app(&mut app).expect("event loop failed");
 }
 
 /// Red, green and blue for x, y and z; white for the middle handle; yellow

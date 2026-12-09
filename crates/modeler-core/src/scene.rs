@@ -29,6 +29,8 @@ pub enum SceneError {
     DuplicateId(NodeId),
     /// The node exists but has no mesh to edit.
     NoMesh(NodeId),
+    /// Following this node's parents leads back to the node itself.
+    ParentCycle(NodeId),
 }
 
 impl std::fmt::Display for SceneError {
@@ -38,6 +40,9 @@ impl std::fmt::Display for SceneError {
             SceneError::NodeHasChildren(id) => write!(f, "node {} still has children", id.0),
             SceneError::DuplicateId(id) => write!(f, "a node with id {} already exists", id.0),
             SceneError::NoMesh(id) => write!(f, "node {} has no mesh", id.0),
+            SceneError::ParentCycle(id) => {
+                write!(f, "node {} is its own ancestor", id.0)
+            }
         }
     }
 }
@@ -54,6 +59,51 @@ pub struct Scene {
 impl Scene {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Build a scene from a list of nodes (in any order) and the next id to
+    /// hand out. Fails on repeated ids, parents that do not exist, and parent
+    /// loops. The next id is raised if needed so it never collides with a node
+    /// that is present. The selection starts empty.
+    pub fn from_nodes(nodes: Vec<Node>, next_id: u32) -> Result<Scene, SceneError> {
+        let mut scene = Scene::new();
+        scene.next_id = next_id;
+        let mut by_id: BTreeMap<NodeId, Node> = BTreeMap::new();
+        for node in nodes {
+            let id = node.id;
+            if by_id.insert(id, node).is_some() {
+                return Err(SceneError::DuplicateId(id));
+            }
+        }
+        for node in by_id.values() {
+            if let Some(parent) = node.parent {
+                if !by_id.contains_key(&parent) {
+                    return Err(SceneError::NoSuchNode(parent));
+                }
+            }
+        }
+        // Walking up from any node must reach a root within as many steps as
+        // there are nodes; if it does not, there is a loop.
+        for node in by_id.values() {
+            let (mut cur, mut steps) = (node, 0usize);
+            while let Some(parent) = cur.parent {
+                steps += 1;
+                if steps > by_id.len() {
+                    return Err(SceneError::ParentCycle(node.id));
+                }
+                cur = &by_id[&parent];
+            }
+        }
+        if let Some(max) = by_id.keys().next_back() {
+            scene.next_id = scene.next_id.max(max.0.saturating_add(1));
+        }
+        scene.nodes = by_id;
+        Ok(scene)
+    }
+
+    /// The id the next call to [`Scene::allocate_id`] will return.
+    pub fn next_id(&self) -> u32 {
+        self.next_id
     }
 
     /// Hand out a fresh id. Does not add anything to the scene by itself.

@@ -138,6 +138,24 @@ inside the web UI.
   quarter units, 15 degrees and tenths. The middle scale handle uses a softened
   distance ratio so grabbing it on the pivot does not jump.
 - **obj**: read and write Wavefront OBJ, the plain-text format every 3D tool opens.
+- **project** (with a private **json** reader): saving and loading the scene as
+  a project file, plain JSON text (suggested extension `.modeler`). It stores
+  every object's name, parent, position/turn/size and mesh, plus the id counter
+  so ids of deleted objects are never handed out again. It does *not* store the
+  selection or the undo history: a loaded project starts fresh. Saving writes
+  to a neighbouring `.tmp` file and renames it over the target, so a crash
+  cannot leave half a project. Numbers use the shortest text that reads back as
+  exactly the same value, so a save/load round trip changes nothing, and saving
+  the same scene twice gives identical bytes (objects are in id order).
+  Loading checks everything: the format marker, the version, mesh validity,
+  repeated ids, missing parents, parent loops, and an id counter that would
+  collide; errors name the field (`$.scene.nodes[3].transform.t[0]`) or the
+  line and column for broken JSON. Extra unknown fields are ignored.
+  **Versioning policy:** `version` is a whole number (now 1). Adding an optional
+  field needs no new version. Any change to the meaning or layout of existing
+  fields bumps it, and the loader then gets a branch that converts the old
+  layout. A file from a *newer* version is refused with a clear message rather
+  than half understood.
 
 ## What `modeler-render` contains today
 
@@ -208,4 +226,5 @@ inside the web UI.
    keeps the original mesh instead of replacing it.
 4. Renderer polish: anti-aliasing, smooth shading option, updating only
    changed objects instead of rebuilding all of them.
-5. Native project file format with versioning.
+5. Project file: remember the camera, and a "modified" marker with a prompt
+   before discarding unsaved work (needs the UI shell).
