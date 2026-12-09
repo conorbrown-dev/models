@@ -64,12 +64,17 @@ failure is visible rather than a blank window. If the test on the owner's Mac
 shell for Electron (bundled Chromium, same WebGPU everywhere) or ship a
 browser-only build for that platform.
 
+**Scaffold (done):** `apps/desktop` is a standalone Tauri 2 project (kept out
+of the main workspace so Tauri's large dependency tree never affects
+`cargo test --workspace`). It serves `crates/modeler-web/www` and grants the
+page no extra powers. Built and run here on Linux: the window opens and the
+page reports that WebKitGTK has no WebGPU, with the web view's identification
+text, as predicted. Not yet run on Windows or macOS.
+
 **Next steps for the shell:**
-1. Owner runs `crates/modeler-web/build.sh serve` / `build.ps1` in the Tauri
-   web view on the Mac and reports macOS version and whether the scene shows.
-2. Scaffold a Tauri app that loads the `modeler-web` page and prove the
-   viewport draws inside WebView2 (Windows) and WKWebView (macOS).
-3. Expose the scene to the page (select, tools, undo, save/open) through
+1. Owner runs `apps/desktop/run.ps1` (Windows) and `apps/desktop/run.sh`
+   (Mac) and reports whether the 3D scene shows, or the text in the status line.
+2. Expose the scene to the page (select, tools, undo, save/open) through
    `modeler-web`, then build the panels around it.
 
 ## What `modeler-core` contains today

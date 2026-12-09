@@ -1,0 +1,17 @@
+[package]
+name = "modeler-desktop"
+description = "Desktop shell: the modeler web page (WebAssembly viewport) inside a Tauri window"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+# Standalone on purpose (like experiments/viewport-embed): Tauri needs
+# web-engine system libraries on Linux and pulls in a large dependency tree,
+# and must not affect `cargo build` or `cargo test` for the main workspace.
+[workspace]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }

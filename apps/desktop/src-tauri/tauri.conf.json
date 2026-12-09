@@ -1,0 +1,20 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Modeler",
+  "version": "0.0.0",
+  "identifier": "dev.modeler.desktop",
+  "build": {
+    "frontendDist": "../../../crates/modeler-web/www"
+  },
+  "app": {
+    "windows": [
+      { "title": "Modeler", "width": 1280, "height": 800, "minWidth": 640, "minHeight": 400 }
+    ],
+    "security": { "csp": null }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/icon.ico", "icons/icon.icns"]
+  }
+}

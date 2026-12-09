@@ -85,7 +85,8 @@ try {
     b.onclick = () => vp.set_mode(+b.dataset.mode);
 } catch (e) {
   window.result = { ok: false, error: String(e), hasWebGPU: !!navigator.gpu };
-  status.textContent = "failed: " + e;
+  // The browser/web view name helps when reporting which platforms work.
+  status.textContent = "failed: " + e + "  [" + navigator.userAgent + "]";
 }
 </script>
 </body>

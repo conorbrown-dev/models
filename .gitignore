@@ -4,3 +4,4 @@
 .DS_Store
 /crates/modeler-web/www/pkg
 **/target/
+/apps/desktop/src-tauri/gen/
