@@ -6,6 +6,7 @@
 //! you branch off in a new direction the old "future" no longer makes sense.
 
 use crate::math::Transform;
+use crate::mesh::Mesh;
 use crate::scene::{Node, NodeId, Scene, SceneError};
 use crate::selection::Selection;
 
@@ -28,6 +29,18 @@ pub enum Command {
         before: Selection,
         after: Selection,
     },
+    /// Replace an object's mesh. Holds the whole mesh before and after, which
+    /// is simple and always correct; storing only what changed can come later
+    /// if meshes get large.
+    SetMesh {
+        id: NodeId,
+        before: Mesh,
+        after: Mesh,
+    },
+    /// Several commands that undo and redo as one step, such as "change the
+    /// mesh and update what is selected". Applied in order, reversed in
+    /// reverse order. If one fails, those already done are taken back.
+    Group(Vec<Command>),
 }
 
 impl Command {
@@ -58,6 +71,18 @@ impl Command {
                 scene.set_selection(after.clone());
                 Ok(())
             }
+            Command::SetMesh { id, after, .. } => scene.set_mesh(*id, after.clone()),
+            Command::Group(commands) => {
+                for (done, command) in commands.iter().enumerate() {
+                    if let Err(e) = command.apply(scene) {
+                        for earlier in commands[..done].iter().rev() {
+                            let _ = earlier.revert(scene);
+                        }
+                        return Err(e);
+                    }
+                }
+                Ok(())
+            }
         }
     }
 
@@ -75,6 +100,18 @@ impl Command {
             }
             Command::SetSelection { before, .. } => {
                 scene.set_selection(before.clone());
+                Ok(())
+            }
+            Command::SetMesh { id, before, .. } => scene.set_mesh(*id, before.clone()),
+            Command::Group(commands) => {
+                for (done, command) in commands.iter().enumerate().rev() {
+                    if let Err(e) = command.revert(scene) {
+                        for later in &commands[done + 1..] {
+                            let _ = later.apply(scene);
+                        }
+                        return Err(e);
+                    }
+                }
                 Ok(())
             }
         }
@@ -100,7 +137,6 @@ impl History {
         Ok(())
     }
 
-    /// Returns false when there was nothing to undo.
     /// Make `after` the selection, as an undoable step.
     pub fn select(&mut self, scene: &mut Scene, after: Selection) -> Result<(), SceneError> {
         let command = Command::select(scene, after);

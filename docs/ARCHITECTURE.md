@@ -73,6 +73,16 @@ inside the web UI.
   under it, for every object, correctly for moved, rotated and stretched
   objects. Chooses the nearest corner or edge of the face that was hit.
   `select_at` runs a click through the history.
+- **edit**: mesh editing, each operation taking a mesh and returning a new one.
+  Today: face **extrude**. Chosen faces keep their numbers and become the cap;
+  a ring of side walls joins them to the surface they came from, and faces
+  that touch each other get no wall between them. Points inside the region
+  move with the cap. `extrude_selected_faces` runs it through the history as a
+  single undo step (mesh change plus selection update, via `Command::Group`),
+  and the same faces stay selected afterwards. Refused with a clear error when
+  nothing is chosen, a face does not exist, every face of a closed surface is
+  chosen, the faces cancel out (no push direction), or the chosen faces touch
+  only at a corner (the result would be a pinched surface).
 - **obj**: read and write Wavefront OBJ, the plain-text format every 3D tool opens.
 
 ## What `modeler-render` contains today
@@ -114,11 +124,16 @@ inside the web UI.
 - Concave faces are cut into triangles by fanning from the first corner, which
   is wrong for some shapes. Fine for everything the primitives produce.
 
+- Mesh edits store the whole mesh before and after for undo. Simple and always
+  correct; storing only the changed part is a later optimisation for big meshes.
+- Extrude moves along one average direction for all chosen faces (like
+  Blender's "region" mode); it does not push each face along its own normal.
+
 ## Likely next steps
 
 1. Run the embedding prototypes on real hardware and pick the UI shell.
 2. Box select; pixel-tolerance picking.
-3. Editing operations on the half-edge mesh: extrude, bevel, loop cut, subdivision.
+3. More editing operations: bevel, loop cut, subdivision (extrude is done).
 4. Renderer polish: anti-aliasing, smooth shading option, updating only
    changed objects instead of rebuilding all of them.
 5. Native project file format with versioning.

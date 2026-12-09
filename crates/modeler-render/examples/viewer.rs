@@ -279,6 +279,29 @@ impl ApplicationHandler for App {
                         };
                         self.refresh_scene();
                     }
+                    Key::Character("x") | Key::Character("X") => {
+                        // Extrude the selected faces out (Shift: inward).
+                        let distance = if self.modifiers.shift_key() {
+                            -0.5
+                        } else {
+                            0.5
+                        };
+                        let Some(node) = self.scene.selection().active() else {
+                            return;
+                        };
+                        match modeler_core::extrude_selected_faces(
+                            &mut self.scene,
+                            &mut self.history,
+                            node,
+                            distance,
+                        ) {
+                            Ok(_) => self.refresh_scene(),
+                            Err(e) => {
+                                eprintln!("extrude: {e}");
+                                return;
+                            }
+                        }
+                    }
                     Key::Named(NamedKey::Escape) => event_loop.exit(),
                     _ => return,
                 }

@@ -2,6 +2,7 @@
 //! user interfaces: it only holds and edits 3D data, so the same code can run
 //! inside a desktop app, a browser (via WebAssembly) or a command-line tool.
 
+pub mod edit;
 pub mod halfedge;
 pub mod history;
 pub mod math;
@@ -12,6 +13,9 @@ pub mod primitives;
 pub mod scene;
 pub mod selection;
 
+pub use edit::{
+    extrude_faces, extrude_faces_along_normal, extrude_selected_faces, EditError, Extrusion,
+};
 pub use halfedge::{FaceId, HalfEdgeError, HalfEdgeId, HalfEdgeMesh, VertexId};
 pub use history::{Command, History};
 pub use math::{Mat4, Quat, Transform, Vec3};

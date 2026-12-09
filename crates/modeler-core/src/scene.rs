@@ -27,6 +27,8 @@ pub enum SceneError {
     NoSuchNode(NodeId),
     NodeHasChildren(NodeId),
     DuplicateId(NodeId),
+    /// The node exists but has no mesh to edit.
+    NoMesh(NodeId),
 }
 
 impl std::fmt::Display for SceneError {
@@ -35,6 +37,7 @@ impl std::fmt::Display for SceneError {
             SceneError::NoSuchNode(id) => write!(f, "no node with id {}", id.0),
             SceneError::NodeHasChildren(id) => write!(f, "node {} still has children", id.0),
             SceneError::DuplicateId(id) => write!(f, "a node with id {} already exists", id.0),
+            SceneError::NoMesh(id) => write!(f, "node {} has no mesh", id.0),
         }
     }
 }
@@ -78,6 +81,17 @@ impl Scene {
 
     pub fn is_empty(&self) -> bool {
         self.nodes.is_empty()
+    }
+
+    /// Replace a node's mesh. Only history commands call this, so every mesh
+    /// edit can be undone.
+    pub(crate) fn set_mesh(&mut self, id: NodeId, mesh: Mesh) -> Result<(), SceneError> {
+        let node = self.get_mut(id)?;
+        if node.mesh.is_none() {
+            return Err(SceneError::NoMesh(id));
+        }
+        node.mesh = Some(mesh);
+        Ok(())
     }
 
     /// What is selected. May mention deleted objects; see [`Selection`].
