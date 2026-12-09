@@ -2,92 +2,88 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>modeler web viewport</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Modeler</title>
 <style>
   html, body { margin: 0; height: 100%; background: #1c1d22; color: #d6d8df;
                font: 13px system-ui, sans-serif; }
-  #app { display: flex; height: 100%; }
-  /* An ordinary HTML panel: this stands in for the outliner / properties UI. */
-  #panel { width: 220px; padding: 12px; box-sizing: border-box; background: #25262d;
-           border-right: 1px solid #111; }
-  #panel h3 { margin: 0 0 8px; font-size: 12px; text-transform: uppercase; color: #8b8fa0; }
-  #panel li { padding: 3px 6px; list-style: none; border-radius: 3px; }
-  #panel li:hover { background: #33353f; }
-  #panel ul { margin: 0 0 16px; padding: 0; }
+  #app { display: flex; flex-direction: column; height: 100%; }
+  #toolbar { display: flex; flex-wrap: wrap; gap: 4px 14px; padding: 6px 8px;
+             background: #25262d; border-bottom: 1px solid #111; }
+  .group { display: flex; align-items: center; gap: 4px; }
+  .group > span { color: #8b8fa0; font-size: 11px; text-transform: uppercase; margin-right: 2px; }
   button { background: #33353f; color: inherit; border: 1px solid #44464f;
-           border-radius: 3px; padding: 4px 8px; margin: 0 4px 4px 0; cursor: pointer; }
+           border-radius: 3px; padding: 4px 8px; cursor: pointer; font: inherit; }
+  button:hover:not(:disabled) { background: #3d4050; }
+  button:disabled { opacity: .45; cursor: default; }
+  button.on { background: #3b5a9a; border-color: #5b7fc7; }
+  #restore { background: #6b4a1c; border-color: #a77a33; }
+  #main { display: flex; flex: 1; min-height: 0; }
+  #panel { width: 220px; padding: 12px; box-sizing: border-box; background: #25262d;
+           border-right: 1px solid #111; overflow: auto; }
+  #panel h3 { margin: 0 0 8px; font-size: 12px; text-transform: uppercase; color: #8b8fa0; }
+  #outline { margin: 0; padding: 0; }
+  #outline li { padding: 3px 6px; list-style: none; border-radius: 3px; cursor: default;
+                white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #outline li:hover { background: #33353f; }
+  #outline li.selected { background: #3b4f7a; }
+  #outline li.active { background: #4a64a0; font-weight: 600; }
   #stage { position: relative; flex: 1; min-width: 0; }
-  canvas { width: 100%; height: 100%; display: block; }
-  #status { position: absolute; left: 8px; bottom: 8px; padding: 2px 6px;
-            background: #000a; border-radius: 3px; font-size: 11px; }
+  canvas { width: 100%; height: 100%; display: block; outline: none; touch-action: none; }
+  #status { position: absolute; left: 8px; bottom: 8px; right: 8px; padding: 2px 6px;
+            background: #000a; border-radius: 3px; font-size: 11px; pointer-events: none; }
+  #toast { position: absolute; left: 50%; top: 12px; transform: translateX(-50%);
+           padding: 6px 12px; background: #7a2a2a; border-radius: 4px; display: none; }
+  #toast.info { background: #2a4a7a; }
 </style>
 </head>
 <body>
 <div id="app">
-  <div id="panel">
-    <h3>Outliner</h3>
-    <ul><li>cube</li><li>sphere</li><li>cylinder</li><li>plane</li></ul>
-    <h3>Display</h3>
-    <button data-mode="0">Solid</button><button data-mode="1">Wire</button>
-    <button data-mode="2">Both</button>
+  <div id="toolbar">
+    <div class="group"><span>File</span>
+      <button data-cmd="open" title="Open a project (Ctrl+O)">Open</button>
+      <button data-cmd="save" title="Save (Ctrl+S)">Save</button>
+      <button data-cmd="saveas" title="Save as (Ctrl+Shift+S)">Save as</button>
+      <button id="restore" data-cmd="restore" hidden>Restore autosave</button></div>
+    <div class="group"><span>Edit</span>
+      <button data-action="undo" title="Ctrl+Z">Undo</button>
+      <button data-action="redo" title="Ctrl+Shift+Z">Redo</button></div>
+    <div class="group"><span>Select</span>
+      <button data-action="pick_object" data-pick="object" title="O">Object</button>
+      <button data-action="pick_vertex" data-pick="vertex" title="V">Point</button>
+      <button data-action="pick_edge" data-pick="edge" title="E">Edge</button>
+      <button data-action="pick_face" data-pick="face" title="F">Face</button>
+      <button data-action="toggle_box_select" data-flag="box" title="Q: drag a rectangle">Box</button>
+      <button data-action="toggle_xray" data-flag="xray" title="T: box select reaches hidden things">X-ray</button></div>
+    <div class="group"><span>Transform</span>
+      <button data-action="tool_move" data-tool="move" title="M">Move</button>
+      <button data-action="tool_rotate" data-tool="rotate" title="R">Rotate</button>
+      <button data-action="tool_scale" data-tool="scale" title="C">Scale</button></div>
+    <div class="group"><span>Mesh</span>
+      <button data-action="extrude" title="X (Shift+X inward)">Extrude</button>
+      <button data-action="loop_cut" title="L (Shift+L two cuts)">Loop cut</button>
+      <button data-action="subdivide" title="S">Smooth</button>
+      <button data-action="bevel" title="B (Shift+B wider)">Bevel</button>
+      <button data-action="cycle_bevel_segments" id="segments" title="N: how round the bevel is">Round: 1</button></div>
+    <div class="group"><span>View</span>
+      <button data-action="solid" data-display="solid" title="1">Solid</button>
+      <button data-action="wire" data-display="wire" title="2">Wire</button>
+      <button data-action="both" data-display="both" title="3">Both</button>
+      <button data-action="toggle_grid" data-flag="grid" title="G">Grid</button>
+      <button data-action="frame_all" title="H">Frame</button></div>
   </div>
-  <div id="stage"><canvas id="view"></canvas><div id="status">starting…</div></div>
+  <div id="main">
+    <div id="panel">
+      <h3>Outliner</h3>
+      <ul id="outline"></ul>
+    </div>
+    <div id="stage">
+      <canvas id="view" tabindex="0"></canvas>
+      <div id="status">starting…</div>
+      <div id="toast"></div>
+    </div>
+  </div>
 </div>
-<script type="module">
-import init, { Viewport } from "./pkg/modeler_web.js";
-
-const status = document.getElementById("status");
-const canvas = document.getElementById("view");
-window.result = { ok: false, error: null, hasWebGPU: !!navigator.gpu };
-
-function fit() {
-  const dpr = window.devicePixelRatio || 1;
-  canvas.width = Math.max(1, Math.floor(canvas.clientWidth * dpr));
-  canvas.height = Math.max(1, Math.floor(canvas.clientHeight * dpr));
-}
-
-try {
-  if (!navigator.gpu) throw new Error("this browser has no WebGPU (navigator.gpu is missing)");
-  await init();
-  fit();
-  const vp = await Viewport.create(canvas);
-  status.textContent = "WebGPU adapter: " + vp.adapter_name();
-  window.result = { ok: true, adapter: vp.adapter_name(), hasWebGPU: true };
-
-  // For automated checks: render a frame offscreen and hand back a PNG.
-  window.snapshot = async () => {
-    paused = true;               // the render loop must not touch the viewport meanwhile
-    let px;
-    try { px = await vp.read_pixels(); } finally { paused = false; }
-    const c2 = document.createElement("canvas");
-    c2.width = canvas.width; c2.height = canvas.height;
-    c2.getContext("2d").putImageData(new ImageData(new Uint8ClampedArray(px), canvas.width, canvas.height), 0, 0);
-    return c2.toDataURL("image/png");
-  };
-
-  let paused = false;
-  const frame = () => { if (!paused) vp.render(); requestAnimationFrame(frame); };
-  // ?noloop skips the animation loop (used by automated checks).
-  if (!location.search.includes("noloop")) requestAnimationFrame(frame);
-  new ResizeObserver(() => { fit(); vp.resize(canvas.width, canvas.height); }).observe(canvas);
-
-  let drag = null;
-  canvas.addEventListener("pointerdown", e => { drag = e.shiftKey || e.button === 2 ? "pan" : "orbit"; canvas.setPointerCapture(e.pointerId); });
-  canvas.addEventListener("pointerup", () => drag = null);
-  canvas.addEventListener("contextmenu", e => e.preventDefault());
-  canvas.addEventListener("pointermove", e => {
-    if (!drag) return;
-    if (drag === "pan") vp.pan(e.movementX / canvas.clientHeight, e.movementY / canvas.clientHeight);
-    else vp.orbit(e.movementX * Math.PI / canvas.clientHeight, e.movementY * Math.PI / canvas.clientHeight);
-  });
-  canvas.addEventListener("wheel", e => { e.preventDefault(); vp.zoom(Math.pow(0.9, -e.deltaY / 100)); }, { passive: false });
-  for (const b of document.querySelectorAll("button[data-mode]"))
-    b.onclick = () => vp.set_mode(+b.dataset.mode);
-} catch (e) {
-  window.result = { ok: false, error: String(e), hasWebGPU: !!navigator.gpu };
-  // The browser/web view name helps when reporting which platforms work.
-  status.textContent = "failed: " + e + "  [" + navigator.userAgent + "]";
-}
-</script>
+<script type="module" src="./app.js"></script>
 </body>
 </html>

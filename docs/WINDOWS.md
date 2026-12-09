@@ -51,3 +51,12 @@ This needs the WebView2 runtime, which Windows 10/11 normally already has.
 It sets the "do not paint over the child web view" flag Windows requires. The
 Linux problem I saw (black hole where the 3D scene should be) may not happen on
 Windows; whether the 3D scene shows through the hole is exactly what to report.
+
+## The web page and the desktop window
+
+`crates\modeler-web\build.ps1 -Serve` serves the editor page at
+http://localhost:8080 (Chrome or Edge), and `apps\desktop\run.ps1` opens the same
+page in a desktop window. Both have a toolbar with every tool, an outliner, and
+the same keys as the viewer. Ctrl+S saves, Ctrl+Shift+S saves as, Ctrl+O opens a
+`.modeler` file, and unsaved work is kept as a safety copy that the next visit
+offers back with a "Restore autosave" button.

@@ -5,8 +5,8 @@
 
 #![cfg(target_arch = "wasm32")]
 
-use modeler_core::Vec3;
-use modeler_render::{demo::demo_scene, DisplayMode, OrbitCamera, Renderer, ViewportSettings};
+use modeler_core::{NodeId, SelectOp};
+use modeler_render::{demo::demo_scene, Action, Button, Editor, Modifiers, Renderer};
 use wasm_bindgen::prelude::*;
 use web_sys::HtmlCanvasElement;
 
@@ -22,8 +22,7 @@ pub struct Viewport {
     device: wgpu::Device,
     queue: wgpu::Queue,
     renderer: Renderer,
-    camera: OrbitCamera,
-    settings: ViewportSettings,
+    editor: Editor,
     adapter_name: String,
 }
 
@@ -80,10 +79,9 @@ impl Viewport {
         config.view_formats = vec![render_format];
         surface.configure(&device, &config);
 
-        let mut renderer = Renderer::new(device.clone(), queue.clone(), render_format);
-        renderer.set_scene(&demo_scene());
-        let mut camera = OrbitCamera::default();
-        camera.frame_bounds(Vec3::new(-4.6, 0.0, -1.0), Vec3::new(4.6, 1.8, 1.0));
+        let renderer = Renderer::new(device.clone(), queue.clone(), render_format);
+        let mut editor = Editor::new(demo_scene());
+        editor.resize(config.width, config.height);
         Ok(Viewport {
             _instance: instance,
             surface,
@@ -92,8 +90,7 @@ impl Viewport {
             device,
             queue,
             renderer,
-            camera,
-            settings: ViewportSettings::default(),
+            editor,
             adapter_name,
         })
     }
@@ -102,37 +99,185 @@ impl Viewport {
         self.adapter_name.clone()
     }
 
+    /// Call whenever the canvas changes size (in physical pixels).
     pub fn resize(&mut self, width: u32, height: u32) {
         self.config.width = width.max(1);
         self.config.height = height.max(1);
         self.surface.configure(&self.device, &self.config);
+        self.editor.resize(self.config.width, self.config.height);
     }
 
-    pub fn orbit(&mut self, dx: f32, dy: f32) {
-        self.camera.orbit(dx, dy);
+    // ---- input. Positions are in canvas pixels (physical), top left origin.
+
+    pub fn pointer_move(&mut self, x: f64, y: f64, shift: bool, ctrl: bool) {
+        self.editor.pointer_move(x, y, Modifiers { shift, ctrl });
     }
 
-    pub fn pan(&mut self, dx: f32, dy: f32) {
-        self.camera.pan(dx, dy);
+    /// `button`: 0 left, 1 middle, 2 right (the same numbers as the web's
+    /// `PointerEvent.button`).
+    pub fn pointer_down(&mut self, x: f64, y: f64, button: u32) {
+        if let Some(b) = button_from(button) {
+            self.editor.pointer_down(x, y, b);
+        }
     }
 
-    pub fn zoom(&mut self, factor: f32) {
-        self.camera.zoom(factor);
+    pub fn pointer_up(&mut self, x: f64, y: f64, button: u32, shift: bool, ctrl: bool) {
+        if let Some(b) = button_from(button) {
+            self.editor.pointer_up(x, y, b, Modifiers { shift, ctrl });
+        }
     }
 
-    /// 0 = solid, 1 = wireframe, anything else = solid with wireframe.
-    pub fn set_mode(&mut self, mode: u32) {
-        self.settings.mode = match mode {
-            0 => DisplayMode::Solid,
-            1 => DisplayMode::Wireframe,
-            _ => DisplayMode::SolidWithWireframe,
+    /// Positive zooms in. A browser wheel event's `deltaY / -100` is about
+    /// one step.
+    pub fn wheel(&mut self, lines: f32) {
+        self.editor.wheel(lines);
+    }
+
+    /// A key (`event.key`). Returns false if it meant nothing here, so the
+    /// page can leave it to the browser. `ctrl` should also be true for the
+    /// Command key on a Mac.
+    pub fn key(&mut self, key: &str, shift: bool, ctrl: bool) -> bool {
+        self.editor.key(key, Modifiers { shift, ctrl })
+    }
+
+    /// Run an action by name, for buttons and menus: "undo", "redo",
+    /// "extrude", "loop_cut", "subdivide", "bevel", "tool_move", "pick_face",
+    /// "solid", "wire", "both" and so on (see `Action::from_name`). Returns
+    /// false for an unknown name.
+    pub fn action(&mut self, name: &str) -> bool {
+        match Action::from_name(name) {
+            Some(a) => {
+                self.editor.do_action(a);
+                true
+            }
+            None => false,
+        }
+    }
+
+    // ---- what the page shows
+
+    /// For a status line: the picking, bevel and selection modes.
+    pub fn status(&self) -> String {
+        self.editor.status()
+    }
+
+    /// The last error from a tool, once ("extrude: nothing is selected"),
+    /// or undefined.
+    pub fn take_message(&mut self) -> Option<String> {
+        self.editor.take_message()
+    }
+
+    /// The modes, for highlighting buttons: `{pick: "object"|"vertex"|"edge"|
+    /// "face", tool: "move"|"rotate"|"scale"|null, display: "solid"|"wire"|
+    /// "both", box: bool, xray: bool, grid: bool, bevel_segments: n,
+    /// can_undo: bool, can_redo: bool}`.
+    pub fn state(&self) -> js_sys::Object {
+        use modeler_core::{GizmoKind, PickMode};
+        use modeler_render::DisplayMode;
+        let o = js_sys::Object::new();
+        let set = |k: &str, v: JsValue| {
+            let _ = js_sys::Reflect::set(&o, &JsValue::from_str(k), &v);
         };
+        let e = &self.editor;
+        set(
+            "pick",
+            JsValue::from_str(match e.pick_mode() {
+                PickMode::Object => "object",
+                PickMode::Vertex => "vertex",
+                PickMode::Edge => "edge",
+                PickMode::Face => "face",
+            }),
+        );
+        set(
+            "tool",
+            match e.tool() {
+                Some(GizmoKind::Move) => JsValue::from_str("move"),
+                Some(GizmoKind::Rotate) => JsValue::from_str("rotate"),
+                Some(GizmoKind::Scale) => JsValue::from_str("scale"),
+                None => JsValue::NULL,
+            },
+        );
+        set(
+            "display",
+            JsValue::from_str(match e.display_mode() {
+                DisplayMode::Solid => "solid",
+                DisplayMode::Wireframe => "wire",
+                DisplayMode::SolidWithWireframe => "both",
+            }),
+        );
+        set("box", JsValue::from_bool(e.box_mode()));
+        set("xray", JsValue::from_bool(e.xray()));
+        set("grid", JsValue::from_bool(e.show_grid()));
+        set(
+            "bevel_segments",
+            JsValue::from_f64(e.bevel_segments() as f64),
+        );
+        set("can_undo", JsValue::from_bool(e.can_undo()));
+        set("can_redo", JsValue::from_bool(e.can_redo()));
+        o
     }
 
-    /// Draw one frame offscreen and return it as RGBA bytes (top row first).
-    /// Used for exporting images and for checking the output automatically,
-    /// since headless browsers cannot screenshot a WebGPU canvas.
-    pub async fn read_pixels(&mut self) -> Result<Vec<u8>, JsValue> {
+    pub fn can_undo(&self) -> bool {
+        self.editor.can_undo()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        self.editor.can_redo()
+    }
+
+    /// The outliner rows in tree order: `[{id, name, depth, selected,
+    /// active}, ...]`.
+    pub fn outline(&self) -> js_sys::Array {
+        self.editor
+            .outline()
+            .into_iter()
+            .map(|row| {
+                let o = js_sys::Object::new();
+                let set = |k: &str, v: JsValue| {
+                    let _ = js_sys::Reflect::set(&o, &JsValue::from_str(k), &v);
+                };
+                set("id", JsValue::from_f64(row.id.0 as f64));
+                set("name", JsValue::from_str(&row.name));
+                set("depth", JsValue::from_f64(row.depth as f64));
+                set("selected", JsValue::from_bool(row.selected));
+                set("active", JsValue::from_bool(row.active));
+                JsValue::from(o)
+            })
+            .collect()
+    }
+
+    /// Select an object from the outliner. `mode`: "replace", "add" or
+    /// "toggle".
+    pub fn select_object(&mut self, id: u32, mode: &str) {
+        let op = match mode {
+            "add" => SelectOp::Add,
+            "toggle" => SelectOp::Toggle,
+            _ => SelectOp::Replace,
+        };
+        self.editor.select_object(NodeId(id), op);
+    }
+
+    // ---- the project, as text. The page decides where it goes (a download,
+    // a file, browser storage); this only converts.
+
+    pub fn project_text(&self) -> Result<String, JsValue> {
+        self.editor.project_text().map_err(err)
+    }
+
+    /// Replace the scene. A bad project is refused with a readable message
+    /// and changes nothing.
+    pub fn load_project_text(&mut self, text: &str) -> Result<(), JsValue> {
+        self.editor.load_project_text(text).map_err(err)
+    }
+
+    /// Draw one frame offscreen and start copying it back. Await the result's
+    /// `pixels()` for RGBA bytes (top row first). Used for exporting images
+    /// and for checking the output automatically, since headless browsers
+    /// cannot screenshot a WebGPU canvas.
+    ///
+    /// Split in two so the viewport is not borrowed while the GPU finishes:
+    /// the page keeps sending input and redrawing in the meantime.
+    pub fn begin_snapshot(&mut self) -> Snapshot {
         let (width, height) = (self.config.width, self.config.height);
         let texture = self.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("snapshot"),
@@ -149,12 +294,7 @@ impl Viewport {
             view_formats: &[],
             texture_binding_view_dimension: None,
         });
-        self.renderer.render(
-            &texture.create_view(&Default::default()),
-            (width, height),
-            &self.camera,
-            &self.settings,
-        );
+        self.draw_into(&texture.create_view(&Default::default()), (width, height));
         let row_bytes = width * 4;
         let padded_row = row_bytes.div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
             * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
@@ -185,8 +325,80 @@ impl Viewport {
         );
         self.queue.submit(Some(encoder.finish()));
 
-        // In the browser we cannot block waiting for the GPU, so wrap the
-        // "mapping finished" callback in a JavaScript promise and await it.
+        Snapshot {
+            _texture: texture,
+            readback,
+            width,
+            height,
+            padded_row,
+            render_format: self.render_format,
+        }
+    }
+
+    pub fn render(&mut self) {
+        use wgpu::CurrentSurfaceTexture as T;
+        let frame = match self.surface.get_current_texture() {
+            T::Success(f) => f,
+            T::Suboptimal(f) => {
+                self.surface.configure(&self.device, &self.config);
+                f
+            }
+            T::Outdated | T::Lost => {
+                self.surface.configure(&self.device, &self.config);
+                return;
+            }
+            _ => return,
+        };
+        let view = frame.texture.create_view(&wgpu::TextureViewDescriptor {
+            format: Some(self.render_format),
+            ..Default::default()
+        });
+        self.draw_into(&view, (self.config.width, self.config.height));
+        self.queue.present(frame);
+    }
+}
+
+impl Viewport {
+    /// Draw the editor's scene, uploading it first if it changed.
+    fn draw_into(&mut self, view: &wgpu::TextureView, size: (u32, u32)) {
+        if self.editor.take_scene_dirty() {
+            self.renderer.set_scene(self.editor.scene());
+        }
+        let camera = self.editor.camera().clone();
+        self.renderer
+            .render(view, size, &camera, self.editor.frame_settings());
+    }
+}
+
+fn button_from(button: u32) -> Option<Button> {
+    match button {
+        0 => Some(Button::Left),
+        1 => Some(Button::Middle),
+        2 => Some(Button::Right),
+        _ => None,
+    }
+}
+
+/// A frame being copied back from the GPU. See `Viewport::begin_snapshot`.
+#[wasm_bindgen]
+pub struct Snapshot {
+    /// Dropping a texture destroys it, which would cancel the copy still
+    /// waiting on the GPU, so it is kept until the pixels have been read.
+    _texture: wgpu::Texture,
+    readback: wgpu::Buffer,
+    width: u32,
+    height: u32,
+    padded_row: u32,
+    render_format: wgpu::TextureFormat,
+}
+
+#[wasm_bindgen]
+impl Snapshot {
+    /// RGBA bytes, top row first, once the GPU has finished.
+    pub async fn pixels(&self) -> Result<Vec<u8>, JsValue> {
+        let row_bytes = self.width * 4;
+        let (height, padded_row) = (self.height, self.padded_row);
+        let readback = &self.readback;
         let slice = readback.slice(..);
         let promise = js_sys::Promise::new(&mut |resolve, reject| {
             slice.map_async(wgpu::MapMode::Read, move |result| match result {
@@ -217,32 +429,5 @@ impl Viewport {
             }
         }
         Ok(pixels)
-    }
-
-    pub fn render(&mut self) {
-        use wgpu::CurrentSurfaceTexture as T;
-        let frame = match self.surface.get_current_texture() {
-            T::Success(f) => f,
-            T::Suboptimal(f) => {
-                self.surface.configure(&self.device, &self.config);
-                f
-            }
-            T::Outdated | T::Lost => {
-                self.surface.configure(&self.device, &self.config);
-                return;
-            }
-            _ => return,
-        };
-        let view = frame.texture.create_view(&wgpu::TextureViewDescriptor {
-            format: Some(self.render_format),
-            ..Default::default()
-        });
-        self.renderer.render(
-            &view,
-            (self.config.width, self.config.height),
-            &self.camera,
-            &self.settings,
-        );
-        self.queue.present(frame);
     }
 }

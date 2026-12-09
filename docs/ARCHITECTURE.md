@@ -218,10 +218,54 @@ text, as predicted. Not yet run on Windows or macOS.
   (`selection_rect`). `OrbitCamera::world_size_on_screen` gives a length that
   covers a fixed share of the screen at any distance, so handles stay the same
   size on screen as you zoom.
+- **editor**: everything a person does with the mouse and keyboard, with no
+  window or graphics in it: click, shift/ctrl-click, drag to orbit or pan,
+  wheel, box select, the move/rotate/scale handles with hover highlight and
+  cancel, the mesh tools, undo and redo, an outliner listing, and saving and
+  loading the project as text. Frontends feed it raw input (pixel positions,
+  buttons, key names) and draw what it says; the desktop `viewer` example and
+  the web page are both thin wrappers around the same `Editor`, so behaviour
+  cannot drift apart. Every command is an `Action` that can be run from a key,
+  a toolbar button or by name (`Action::from_name`). Tool errors are kept as a
+  message for the frontend to show ("extrude: nothing is selected").
 - **offscreen**: renders a frame with no window and reads the pixels back.
   The test suite uses it to check real rendered images, including on a
   machine with only a software GPU.
-- **examples**: `viewer` (winit window) and `render_png` (offscreen PNGs).
+- **examples**: `viewer` (winit window around the editor) and `render_png`
+  (offscreen PNGs).
+- Buffers are filled by writing through the GPU queue, not by mapping them at
+  creation. Mapping at creation failed on the second scene upload in a
+  browser; this works the same everywhere.
+
+## The web page and the platform layer (`crates/modeler-web/www`)
+
+`modeler-web` compiles the editor and renderer to WebAssembly and exposes them
+as a `Viewport` object: `pointer_move/down/up`, `wheel`, `key`, `action(name)`,
+`state()`, `outline()`, `select_object`, `project_text()`, `load_project_text()`.
+The page (`app.js`) only forwards input and shows state; all editing logic is
+Rust. The page has a toolbar for every tool, an outliner, and a status line.
+
+Anything outside the page goes through **`platform.js`**, which has one
+version for a plain browser and one for the Tauri window, chosen at start:
+
+| Call | Browser | Tauri |
+|---|---|---|
+| open / save | the browser's file picker (Chromium), a file input and a download elsewhere | native dialogs and the file system |
+| save again | writes back to the same file where the browser allows | same file path |
+| autosave | IndexedDB | IndexedDB |
+
+The page never mentions Tauri directly, so a new shell (Electron, say) is one
+more version in that file. The project text is the same JSON the desktop
+`viewer` writes, so files move between all of them.
+
+The page keeps a safety copy every five seconds once something has been
+edited, and offers "Restore autosave" at the next start. It rebuilds the
+project text to compare, which will want a cheaper change counter for very
+large scenes. There is no "unsaved changes" warning yet.
+
+`crates/modeler-web/tests/browser.js` drives the page in headless Chromium
+(select, extrude, undo, shortcuts, orbit, save, open, a broken file, autosave).
+
 
 ## Conventions
 

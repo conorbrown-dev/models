@@ -13,10 +13,7 @@
 //!
 //!     cargo run -p modeler-render --example viewer
 
-use modeler_core::{Gizmo, GizmoKind, Handle, History, PickMode, SelectOp, TransformSession, Vec3};
-use modeler_render::{
-    demo::demo_scene, DisplayMode, OrbitCamera, OverlayLine, Renderer, ViewportSettings,
-};
+use modeler_render::{demo::demo_scene, Button, Editor, Modifiers, Renderer};
 use std::sync::Arc;
 use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalSize;
@@ -34,55 +31,33 @@ struct Gfx {
     renderer: Renderer,
 }
 
+/// A thin window around the shared [`Editor`]: it turns winit events into
+/// editor calls and draws what the editor says. The behaviour itself lives in
+/// `modeler_render::editor`, which the web page uses too.
 struct App {
     gfx: Option<Gfx>,
-    camera: OrbitCamera,
-    settings: ViewportSettings,
-    scene: modeler_core::Scene,
-    history: History,
-    pick_mode: PickMode,
-    /// Q: left-drag draws a selection box instead of orbiting.
-    box_mode: bool,
-    /// M, R or C: which handles are showing.
-    tool: Option<GizmoKind>,
-    /// The handle under the mouse, and the one being dragged.
-    hover: Option<Handle>,
-    session: Option<(TransformSession, Handle)>,
-    /// T: box select also takes things hidden behind other things.
-    xray: bool,
-    /// N: how many strips a bevel is made of (1 is flat, more is rounded).
-    bevel_segments: u32,
-    dragging: Option<MouseButton>,
-    /// Where the mouse button went down, to tell a click from a drag.
-    press_at: (f64, f64),
+    editor: Editor,
     modifiers: ModifiersState,
-    last_cursor: (f64, f64),
+    cursor: (f64, f64),
     /// The project file this scene was loaded from or last saved to.
     file: std::path::PathBuf,
 }
 
 impl App {
     fn new() -> Self {
-        let mut camera = OrbitCamera::default();
-        camera.frame_bounds(Vec3::new(-4.6, 0.0, -1.0), Vec3::new(4.6, 1.8, 1.0));
         Self {
             gfx: None,
-            camera,
-            settings: ViewportSettings::default(),
-            scene: demo_scene(),
-            history: History::new(),
-            pick_mode: PickMode::Object,
-            box_mode: false,
-            tool: None,
-            hover: None,
-            session: None,
-            xray: false,
-            bevel_segments: 1,
-            dragging: None,
-            press_at: (0.0, 0.0),
+            editor: Editor::new(demo_scene()),
             modifiers: ModifiersState::empty(),
-            last_cursor: (0.0, 0.0),
+            cursor: (0.0, 0.0),
             file: std::path::PathBuf::from("untitled.modeler"),
+        }
+    }
+
+    fn mods(&self) -> Modifiers {
+        Modifiers {
+            shift: self.modifiers.shift_key(),
+            ctrl: self.modifiers.control_key() || self.modifiers.super_key(),
         }
     }
 
@@ -127,7 +102,8 @@ impl App {
         surface.configure(&device, &config);
 
         let mut renderer = Renderer::new(device.clone(), queue.clone(), config.format);
-        renderer.set_scene(&self.scene);
+        renderer.set_scene(self.editor.scene());
+        self.editor.resize(config.width, config.height);
         self.gfx = Some(Gfx {
             window,
             surface,
@@ -155,73 +131,41 @@ impl App {
             _ => return,
         };
         let view = frame.texture.create_view(&Default::default());
-        let active = self.session.as_ref().map(|(_, h)| *h).or(self.hover);
-        self.settings.overlay_lines = match self.tool {
-            Some(kind) => match modeler_core::transform_target(&self.scene, self.pick_mode) {
-                Some((_, pivot)) => {
-                    let size = self.camera.world_size_on_screen(pivot, 0.17);
-                    Gizmo::new(pivot, size)
-                        .lines(kind)
-                        .into_iter()
-                        .map(|l| {
-                            let color = handle_color(l.handle, active == Some(l.handle));
-                            OverlayLine {
-                                a: [l.a.x, l.a.y, l.a.z],
-                                b: [l.b.x, l.b.y, l.b.z],
-                                color,
-                                width_px: l.width_px,
-                            }
-                        })
-                        .collect()
-                }
-                None => Vec::new(),
-            },
-            None => Vec::new(),
-        };
-        gfx.renderer.render(
-            &view,
-            (gfx.config.width, gfx.config.height),
-            &self.camera,
-            &self.settings,
-        );
+        let size = (gfx.config.width, gfx.config.height);
+        let camera = self.editor.camera().clone();
+        gfx.renderer
+            .render(&view, size, &camera, self.editor.frame_settings());
         gfx.window.pre_present_notify();
         gfx.queue.present(frame);
     }
 
-    /// A click: pick what is under the cursor and select it.
-    fn click(&mut self) {
-        let Some(gfx) = self.gfx.as_ref() else { return };
-        let (w, h) = (gfx.config.width as f32, gfx.config.height as f32);
-        let Some(ray) =
-            self.camera
-                .pick_ray(self.last_cursor.0 as f32, self.last_cursor.1 as f32, w, h)
-        else {
-            return;
-        };
-        let op = if self.modifiers.control_key() || self.modifiers.super_key() {
-            SelectOp::Toggle
-        } else if self.modifiers.shift_key() {
-            SelectOp::Add
-        } else {
-            SelectOp::Replace
-        };
-        let _ =
-            modeler_core::select_at(&mut self.scene, &mut self.history, &ray, self.pick_mode, op);
-        self.refresh_scene();
-    }
-
-    fn set_pick_mode(&mut self, mode: PickMode) {
-        self.pick_mode = mode;
-        self.update_title();
+    /// After any input: show messages, upload a changed scene, ask for a
+    /// redraw if something visible changed.
+    fn sync(&mut self) {
+        if let Some(message) = self.editor.take_message() {
+            eprintln!("{message}");
+        }
+        if let Some(gfx) = self.gfx.as_mut() {
+            if self.editor.take_scene_dirty() {
+                gfx.renderer.set_scene(self.editor.scene());
+            }
+            if self.editor.take_redraw() {
+                gfx.window.request_redraw();
+            }
+            gfx.window.set_title(&format!(
+                "modeler viewport - {} - {}",
+                self.file.display(),
+                self.editor.status()
+            ));
+        }
     }
 
     /// Ctrl+S: write the scene to the project file.
     fn save_project(&mut self) {
-        match modeler_core::project::save_file(&self.scene, &self.file) {
+        match modeler_core::project::save_file(self.editor.scene(), &self.file) {
             Ok(()) => println!("saved {}", self.file.display()),
             Err(e) => eprintln!("could not save {}: {e}", self.file.display()),
         }
-        self.update_title();
     }
 
     /// Ctrl+O (and the command line): replace the scene with the file's.
@@ -230,146 +174,10 @@ impl App {
         match modeler_core::project::load_file(&path) {
             Ok(scene) => {
                 println!("opened {}", path.display());
-                self.scene = scene;
-                self.history = History::new();
-                self.session = None;
-                self.hover = None;
+                self.editor.replace_scene(scene);
                 self.file = path;
-                self.refresh_scene();
             }
             Err(e) => eprintln!("could not open {}: {e}", path.display()),
-        }
-        self.update_title();
-    }
-
-    fn update_title(&self) {
-        if let Some(gfx) = &self.gfx {
-            gfx.window.set_title(&format!(
-                "modeler viewport - {} - picking {:?} - bevel x{}{}{}",
-                self.file.display(),
-                self.pick_mode,
-                self.bevel_segments,
-                if self.box_mode { " - box select" } else { "" },
-                if self.box_mode && self.xray {
-                    " (x-ray)"
-                } else {
-                    ""
-                },
-            ));
-        }
-    }
-
-    /// The handle under the mouse for the current tool, if any.
-    fn handle_at_cursor(&self) -> Option<Handle> {
-        let kind = self.tool?;
-        let gfx = self.gfx.as_ref()?;
-        let (_, pivot) = modeler_core::transform_target(&self.scene, self.pick_mode)?;
-        let (w, h) = (gfx.config.width as f32, gfx.config.height as f32);
-        let gizmo = Gizmo::new(pivot, self.camera.world_size_on_screen(pivot, 0.17));
-        gizmo.hit(
-            kind,
-            &self.camera.view_projection(w / h),
-            (w, h),
-            (self.last_cursor.0 as f32, self.last_cursor.1 as f32),
-            10.0,
-        )
-    }
-
-    /// Start dragging the handle under the mouse, if there is one.
-    fn begin_gizmo_drag(&mut self) -> bool {
-        let (Some(kind), Some(handle)) = (self.tool, self.handle_at_cursor()) else {
-            return false;
-        };
-        let (Some((target, pivot)), Some(ndc), Some(gfx)) = (
-            modeler_core::transform_target(&self.scene, self.pick_mode),
-            self.to_ndc(self.last_cursor),
-            self.gfx.as_ref(),
-        ) else {
-            return false;
-        };
-        let (w, h) = (gfx.config.width as f32, gfx.config.height as f32);
-        let Some(ray) =
-            self.camera
-                .pick_ray(self.last_cursor.0 as f32, self.last_cursor.1 as f32, w, h)
-        else {
-            return false;
-        };
-        let session = TransformSession::begin(
-            &self.scene,
-            &target,
-            kind,
-            handle,
-            pivot,
-            &self.camera.view_projection(w / h),
-            &ray,
-            ndc,
-        );
-        self.session = session.map(|s| (s, handle));
-        self.session.is_some()
-    }
-
-    fn set_tool(&mut self, kind: GizmoKind) {
-        self.tool = if self.tool == Some(kind) {
-            None
-        } else {
-            Some(kind)
-        };
-        self.hover = None;
-        self.redraw();
-    }
-
-    /// Screen position in pixels to the -1..1 coordinates picking uses.
-    fn to_ndc(&self, (x, y): (f64, f64)) -> Option<(f32, f32)> {
-        let gfx = self.gfx.as_ref()?;
-        let (w, h) = (gfx.config.width as f64, gfx.config.height as f64);
-        Some(((2.0 * x / w - 1.0) as f32, (1.0 - 2.0 * y / h) as f32))
-    }
-
-    /// Finish a box drag: select everything inside the rectangle.
-    fn finish_box(&mut self) {
-        self.settings.selection_rect = None;
-        let (Some(a), Some(b), Some(gfx)) = (
-            self.to_ndc(self.press_at),
-            self.to_ndc(self.last_cursor),
-            self.gfx.as_ref(),
-        ) else {
-            return;
-        };
-        let aspect = gfx.config.width as f32 / gfx.config.height as f32;
-        let op = if self.modifiers.control_key() || self.modifiers.super_key() {
-            SelectOp::Remove
-        } else if self.modifiers.shift_key() {
-            SelectOp::Add
-        } else {
-            SelectOp::Replace
-        };
-        let visibility = if self.xray {
-            modeler_core::Visibility::XRay
-        } else {
-            modeler_core::Visibility::VisibleOnly
-        };
-        let _ = modeler_core::box_select(
-            &mut self.scene,
-            &mut self.history,
-            &self.camera.view_projection(aspect),
-            modeler_core::ScreenRect::from_corners(a.0, a.1, b.0, b.1),
-            self.pick_mode,
-            op,
-            visibility,
-        );
-        self.refresh_scene();
-    }
-
-    fn refresh_scene(&mut self) {
-        if let Some(gfx) = self.gfx.as_mut() {
-            gfx.renderer.set_scene(&self.scene);
-        }
-        self.redraw();
-    }
-
-    fn redraw(&self) {
-        if let Some(gfx) = &self.gfx {
-            gfx.window.request_redraw();
         }
     }
 }
@@ -378,6 +186,7 @@ impl ApplicationHandler for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.gfx.is_none() {
             self.init_graphics(event_loop);
+            self.sync();
         }
     }
 
@@ -389,269 +198,65 @@ impl ApplicationHandler for App {
                     gfx.config.width = size.width.max(1);
                     gfx.config.height = size.height.max(1);
                     gfx.surface.configure(&gfx.device, &gfx.config);
+                    self.editor.resize(gfx.config.width, gfx.config.height);
                 }
-                self.redraw();
             }
-            WindowEvent::RedrawRequested => self.draw(),
+            WindowEvent::RedrawRequested => {
+                self.draw();
+                return;
+            }
             WindowEvent::ModifiersChanged(m) => self.modifiers = m.state(),
             WindowEvent::MouseInput { state, button, .. } => {
+                let button = match button {
+                    MouseButton::Left => Button::Left,
+                    MouseButton::Middle => Button::Middle,
+                    MouseButton::Right => Button::Right,
+                    _ => return,
+                };
+                let (x, y) = self.cursor;
                 match state {
-                    ElementState::Pressed => {
-                        self.dragging = Some(button);
-                        self.press_at = self.last_cursor;
-                        if button == MouseButton::Left && self.begin_gizmo_drag() {
-                            self.redraw();
-                        }
-                    }
-                    ElementState::Released => {
-                        self.dragging = None;
-                        if let Some((session, _)) = self.session.take() {
-                            let _ = session.finish(&mut self.scene, &mut self.history);
-                            self.refresh_scene();
-                            return;
-                        }
-                        // Hardly any movement since the press: a click, not a drag.
-                        let moved = (self.last_cursor.0 - self.press_at.0)
-                            .hypot(self.last_cursor.1 - self.press_at.1);
-                        if button == MouseButton::Left && moved < 4.0 {
-                            self.settings.selection_rect = None;
-                            self.click();
-                        } else if button == MouseButton::Left && self.box_mode {
-                            self.finish_box();
-                        }
-                    }
+                    ElementState::Pressed => self.editor.pointer_down(x, y, button),
+                    ElementState::Released => self.editor.pointer_up(x, y, button, self.mods()),
                 }
             }
             WindowEvent::CursorMoved { position, .. } => {
-                let (dx, dy) = (
-                    position.x - self.last_cursor.0,
-                    position.y - self.last_cursor.1,
-                );
-                self.last_cursor = (position.x, position.y);
-                if let Some((session, _)) = &self.session {
-                    if let (Some(gfx), Some(ndc)) =
-                        (self.gfx.as_ref(), self.to_ndc(self.last_cursor))
-                    {
-                        let (w, h) = (gfx.config.width as f32, gfx.config.height as f32);
-                        if let Some(ray) = self.camera.pick_ray(
-                            self.last_cursor.0 as f32,
-                            self.last_cursor.1 as f32,
-                            w,
-                            h,
-                        ) {
-                            session.update(
-                                &mut self.scene,
-                                &ray,
-                                ndc,
-                                self.modifiers.control_key(),
-                            );
-                            self.refresh_scene();
-                        }
-                    }
-                    return;
-                }
-                let Some(button) = self.dragging else {
-                    // Not dragging: light up the handle under the mouse.
-                    let hover = self.handle_at_cursor();
-                    if hover != self.hover {
-                        self.hover = hover;
-                        self.redraw();
-                    }
-                    return;
-                };
-                if button == MouseButton::Left && self.box_mode {
-                    if let (Some(a), Some(b)) =
-                        (self.to_ndc(self.press_at), self.to_ndc(self.last_cursor))
-                    {
-                        self.settings.selection_rect =
-                            Some([a.0.min(b.0), a.1.min(b.1), a.0.max(b.0), a.1.max(b.1)]);
-                        self.redraw();
-                    }
-                    return;
-                }
-                let height = self.gfx.as_ref().map_or(800.0, |g| g.config.height as f64);
-                let panning = button == MouseButton::Right || self.modifiers.shift_key();
-                if panning {
-                    // Dragging across the whole height moves the view by its
-                    // whole visible height: the scene follows the cursor.
-                    self.camera.pan((dx / height) as f32, (dy / height) as f32);
-                } else {
-                    // Dragging across the window height swings half a turn.
-                    let per_pixel = std::f32::consts::PI / height as f32;
-                    self.camera
-                        .orbit(dx as f32 * per_pixel, dy as f32 * per_pixel);
-                }
-                self.redraw();
+                self.cursor = (position.x, position.y);
+                self.editor
+                    .pointer_move(position.x, position.y, self.mods());
             }
             WindowEvent::MouseWheel { delta, .. } => {
                 let lines = match delta {
                     MouseScrollDelta::LineDelta(_, y) => y,
                     MouseScrollDelta::PixelDelta(p) => p.y as f32 / 40.0,
                 };
-                self.camera.zoom(0.9f32.powf(lines));
-                self.redraw();
+                self.editor.wheel(lines);
             }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
+                let mods = self.mods();
                 match event.logical_key.as_ref() {
-                    Key::Character("1") => self.settings.mode = DisplayMode::Solid,
-                    Key::Character("2") => self.settings.mode = DisplayMode::Wireframe,
-                    Key::Character("3") => self.settings.mode = DisplayMode::SolidWithWireframe,
-                    Key::Character("o") | Key::Character("O")
-                        if self.modifiers.control_key() || self.modifiers.super_key() =>
-                    {
+                    // Files belong to the window, not the editor.
+                    Key::Character(c) if mods.ctrl && c.eq_ignore_ascii_case("s") => {
+                        self.save_project()
+                    }
+                    Key::Character(c) if mods.ctrl && c.eq_ignore_ascii_case("o") => {
                         let path = self.file.clone();
                         self.open_project(path);
                     }
-                    Key::Character("o") | Key::Character("O") => {
-                        self.set_pick_mode(PickMode::Object)
+                    Key::Character(c) => {
+                        self.editor.key(c, mods);
                     }
-                    Key::Character("v") | Key::Character("V") => {
-                        self.set_pick_mode(PickMode::Vertex)
-                    }
-                    Key::Character("e") | Key::Character("E") => self.set_pick_mode(PickMode::Edge),
-                    Key::Character("f") | Key::Character("F") => self.set_pick_mode(PickMode::Face),
-                    Key::Character("g") | Key::Character("G") => {
-                        self.settings.show_grid = !self.settings.show_grid
-                    }
-                    Key::Character("h") | Key::Character("H") => {
-                        self.camera
-                            .frame_bounds(Vec3::new(-4.6, 0.0, -1.0), Vec3::new(4.6, 1.8, 1.0));
-                    }
-                    Key::Character("z") | Key::Character("Z")
-                        if self.modifiers.control_key() || self.modifiers.super_key() =>
-                    {
-                        let _ = if self.modifiers.shift_key() {
-                            self.history.redo(&mut self.scene)
-                        } else {
-                            self.history.undo(&mut self.scene)
-                        };
-                        self.refresh_scene();
-                    }
-                    Key::Character("x") | Key::Character("X") => {
-                        // Extrude the selected faces out (Shift: inward).
-                        let distance = if self.modifiers.shift_key() {
-                            -0.5
-                        } else {
-                            0.5
-                        };
-                        let Some(node) = self.scene.selection().active() else {
-                            return;
-                        };
-                        match modeler_core::extrude_selected_faces(
-                            &mut self.scene,
-                            &mut self.history,
-                            node,
-                            distance,
-                        ) {
-                            Ok(_) => self.refresh_scene(),
-                            Err(e) => {
-                                eprintln!("extrude: {e}");
-                                return;
-                            }
-                        }
-                    }
-                    Key::Character("l") | Key::Character("L") => {
-                        // Loop cut along the selected edge (Shift: two cuts).
-                        let cuts = if self.modifiers.shift_key() { 2 } else { 1 };
-                        let Some(node) = self.scene.selection().active() else {
-                            return;
-                        };
-                        match modeler_core::loop_cut_selected_edge(
-                            &mut self.scene,
-                            &mut self.history,
-                            node,
-                            cuts,
-                        ) {
-                            Ok(_) => self.refresh_scene(),
-                            Err(e) => {
-                                eprintln!("loop cut: {e}");
-                                return;
-                            }
-                        }
-                    }
-                    Key::Character("s") | Key::Character("S")
-                        if self.modifiers.control_key() || self.modifiers.super_key() =>
-                    {
-                        self.save_project();
-                    }
-                    Key::Character("s") | Key::Character("S") => {
-                        // Smooth the active object (Catmull-Clark subdivision).
-                        let Some(node) = self.scene.selection().active() else {
-                            return;
-                        };
-                        match modeler_core::subdivide_node(
-                            &mut self.scene,
-                            &mut self.history,
-                            node,
-                            1,
-                        ) {
-                            Ok(()) => self.refresh_scene(),
-                            Err(e) => {
-                                eprintln!("subdivide: {e}");
-                                return;
-                            }
-                        }
-                    }
-                    Key::Character("b") | Key::Character("B") => {
-                        // Bevel the selected edges (Shift: wider).
-                        let width = if self.modifiers.shift_key() {
-                            0.3
-                        } else {
-                            0.15
-                        };
-                        let Some(node) = self.scene.selection().active() else {
-                            return;
-                        };
-                        match modeler_core::bevel_selected_edges(
-                            &mut self.scene,
-                            &mut self.history,
-                            node,
-                            width,
-                            self.bevel_segments,
-                        ) {
-                            Ok(_) => self.refresh_scene(),
-                            Err(e) => {
-                                eprintln!("bevel: {e}");
-                                return;
-                            }
-                        }
-                    }
-                    Key::Character("n") | Key::Character("N") => {
-                        // Cycle how round the next bevel is: 1, 2, 4, 8 strips.
-                        self.bevel_segments = match self.bevel_segments {
-                            1 => 2,
-                            2 => 4,
-                            4 => 8,
-                            _ => 1,
-                        };
-                        self.update_title();
-                    }
-                    Key::Character("q") | Key::Character("Q") => {
-                        self.box_mode = !self.box_mode;
-                        self.update_title();
-                    }
-                    Key::Character("t") | Key::Character("T") => {
-                        self.xray = !self.xray;
-                        self.update_title();
-                    }
-                    Key::Character("m") | Key::Character("M") => self.set_tool(GizmoKind::Move),
-                    Key::Character("r") | Key::Character("R") => self.set_tool(GizmoKind::Rotate),
-                    Key::Character("c") | Key::Character("C") => self.set_tool(GizmoKind::Scale),
                     Key::Named(NamedKey::Escape) => {
                         // Escape abandons a drag in progress; otherwise it quits.
-                        if let Some((session, _)) = self.session.take() {
-                            session.cancel(&mut self.scene);
-                            self.refresh_scene();
-                        } else {
+                        if !self.editor.key("Escape", mods) {
                             event_loop.exit();
                         }
                     }
                     _ => return,
                 }
-                self.redraw();
             }
-            _ => {}
+            _ => return,
         }
+        self.sync();
     }
 }
 
@@ -664,19 +269,4 @@ fn main() {
     let event_loop = EventLoop::new().expect("could not start the event loop");
     event_loop.set_control_flow(ControlFlow::Wait);
     event_loop.run_app(&mut app).expect("event loop failed");
-}
-
-/// Red, green and blue for x, y and z; white for the middle handle; yellow
-/// for the one being used.
-fn handle_color(handle: Handle, lit: bool) -> [f32; 4] {
-    use modeler_core::Axis;
-    if lit {
-        return [1.0, 0.9, 0.25, 1.0];
-    }
-    match handle {
-        Handle::Axis(Axis::X) => [0.93, 0.27, 0.27, 1.0],
-        Handle::Axis(Axis::Y) => [0.5, 0.85, 0.3, 1.0],
-        Handle::Axis(Axis::Z) => [0.3, 0.55, 1.0, 1.0],
-        Handle::Uniform => [0.9, 0.9, 0.9, 1.0],
-    }
 }

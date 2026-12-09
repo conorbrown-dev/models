@@ -1,0 +1,1109 @@
+//! The interactive editor: everything a person can do with the mouse and
+//! keyboard, with no window or graphics in it.
+//!
+//! The desktop viewer and the web page both feed their raw input (pointer
+//! positions, buttons, key names) into an [`Editor`] and then draw what it
+//! says to draw. That keeps one copy of the behaviour: selecting, orbiting,
+//! box select, the move/rotate/scale handles, the mesh tools, undo and redo.
+//!
+//! Positions are in pixels of the drawing surface, with the origin at the top
+//! left, the same units as the size given to [`Editor::resize`].
+
+use crate::camera::OrbitCamera;
+use crate::renderer::{DisplayMode, OverlayLine, ViewportSettings};
+use modeler_core::{
+    Axis, Gizmo, GizmoKind, Handle, History, NodeId, PickMode, Scene, SelectOp, TransformSession,
+    Vec3, Visibility,
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Button {
+    Left,
+    Middle,
+    Right,
+}
+
+/// Which modifier keys are down. `ctrl` also stands for the Command key on a
+/// Mac.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Modifiers {
+    pub shift: bool,
+    pub ctrl: bool,
+}
+
+/// Things the editor can do, whether from a key, a button in a panel or a
+/// menu.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Action {
+    SetDisplay(DisplayMode),
+    SetPickMode(PickMode),
+    ToggleGrid,
+    FrameAll,
+    Undo,
+    Redo,
+    /// Push the selected faces out, or in.
+    Extrude {
+        inward: bool,
+    },
+    /// Cut a loop (or two) along the selected edge.
+    LoopCut {
+        two: bool,
+    },
+    /// Smooth the active object once.
+    Subdivide,
+    /// Bevel the selected edges, narrow or wide.
+    Bevel {
+        wide: bool,
+    },
+    /// Cycle the bevel roundness through 1, 2, 4 and 8 strips.
+    CycleBevelSegments,
+    ToggleBoxMode,
+    ToggleXray,
+    /// Show this tool's handles, or hide them if already showing.
+    ToggleTool(GizmoKind),
+    /// Abandon a drag in progress. Reports whether there was one.
+    Cancel,
+}
+
+impl Action {
+    /// The action with this name, for frontends that call actions by text
+    /// (the web page's buttons). `None` for an unknown name.
+    pub fn from_name(name: &str) -> Option<Action> {
+        Some(match name {
+            "solid" => Action::SetDisplay(DisplayMode::Solid),
+            "wire" => Action::SetDisplay(DisplayMode::Wireframe),
+            "both" => Action::SetDisplay(DisplayMode::SolidWithWireframe),
+            "pick_object" => Action::SetPickMode(PickMode::Object),
+            "pick_vertex" => Action::SetPickMode(PickMode::Vertex),
+            "pick_edge" => Action::SetPickMode(PickMode::Edge),
+            "pick_face" => Action::SetPickMode(PickMode::Face),
+            "toggle_grid" => Action::ToggleGrid,
+            "frame_all" => Action::FrameAll,
+            "undo" => Action::Undo,
+            "redo" => Action::Redo,
+            "extrude" => Action::Extrude { inward: false },
+            "extrude_in" => Action::Extrude { inward: true },
+            "loop_cut" => Action::LoopCut { two: false },
+            "loop_cut_two" => Action::LoopCut { two: true },
+            "subdivide" => Action::Subdivide,
+            "bevel" => Action::Bevel { wide: false },
+            "bevel_wide" => Action::Bevel { wide: true },
+            "cycle_bevel_segments" => Action::CycleBevelSegments,
+            "toggle_box_select" => Action::ToggleBoxMode,
+            "toggle_xray" => Action::ToggleXray,
+            "tool_move" => Action::ToggleTool(GizmoKind::Move),
+            "tool_rotate" => Action::ToggleTool(GizmoKind::Rotate),
+            "tool_scale" => Action::ToggleTool(GizmoKind::Scale),
+            "cancel" => Action::Cancel,
+            _ => return None,
+        })
+    }
+}
+
+/// One line of the outliner.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OutlineRow {
+    pub id: NodeId,
+    pub name: String,
+    /// How many parents it has: how far to indent it.
+    pub depth: u32,
+    pub selected: bool,
+    pub active: bool,
+}
+
+const BOUNDS_MIN: Vec3 = Vec3::new(-4.6, 0.0, -1.0);
+const BOUNDS_MAX: Vec3 = Vec3::new(4.6, 1.8, 1.0);
+/// A press and release closer than this many pixels counts as a click.
+const CLICK_SLOP: f64 = 4.0;
+/// How near the mouse must be to a handle to grab it, in pixels.
+const HANDLE_REACH: f32 = 10.0;
+
+pub struct Editor {
+    scene: Scene,
+    history: History,
+    camera: OrbitCamera,
+    settings: ViewportSettings,
+    size: (u32, u32),
+    pick_mode: PickMode,
+    box_mode: bool,
+    xray: bool,
+    tool: Option<GizmoKind>,
+    bevel_segments: u32,
+    /// The handle under the mouse, and the one being dragged.
+    hover: Option<Handle>,
+    session: Option<(TransformSession, Handle)>,
+    pressed: Option<Button>,
+    press_at: (f64, f64),
+    cursor: (f64, f64),
+    scene_dirty: bool,
+    redraw: bool,
+    message: Option<String>,
+}
+
+impl Editor {
+    pub fn new(scene: Scene) -> Self {
+        let mut camera = OrbitCamera::default();
+        camera.frame_bounds(BOUNDS_MIN, BOUNDS_MAX);
+        Self {
+            scene,
+            history: History::new(),
+            camera,
+            settings: ViewportSettings::default(),
+            size: (800, 600),
+            pick_mode: PickMode::Object,
+            box_mode: false,
+            xray: false,
+            tool: None,
+            bevel_segments: 1,
+            hover: None,
+            session: None,
+            pressed: None,
+            press_at: (0.0, 0.0),
+            cursor: (0.0, 0.0),
+            scene_dirty: true,
+            redraw: true,
+            message: None,
+        }
+    }
+
+    // ---- what the frontend needs to draw ----
+
+    pub fn scene(&self) -> &Scene {
+        &self.scene
+    }
+
+    pub fn camera(&self) -> &OrbitCamera {
+        &self.camera
+    }
+
+    pub fn size(&self) -> (u32, u32) {
+        self.size
+    }
+
+    pub fn resize(&mut self, width: u32, height: u32) {
+        self.size = (width.max(1), height.max(1));
+        self.redraw = true;
+    }
+
+    /// True once after the scene's contents changed: upload it to the renderer.
+    pub fn take_scene_dirty(&mut self) -> bool {
+        std::mem::take(&mut self.scene_dirty)
+    }
+
+    /// True once after anything visible changed.
+    pub fn take_redraw(&mut self) -> bool {
+        std::mem::take(&mut self.redraw)
+    }
+
+    /// The last error or note for the person, once.
+    pub fn take_message(&mut self) -> Option<String> {
+        self.message.take()
+    }
+
+    /// The settings to draw this frame with: display mode, grid, the box being
+    /// dragged and the tool handles.
+    pub fn frame_settings(&mut self) -> &ViewportSettings {
+        let active = self.session.as_ref().map(|(_, h)| *h).or(self.hover);
+        self.settings.overlay_lines = match (self.tool, self.gizmo()) {
+            (Some(kind), Some(gizmo)) => gizmo
+                .lines(kind)
+                .into_iter()
+                .map(|l| OverlayLine {
+                    a: [l.a.x, l.a.y, l.a.z],
+                    b: [l.b.x, l.b.y, l.b.z],
+                    color: handle_color(l.handle, active == Some(l.handle)),
+                    width_px: l.width_px,
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
+        &self.settings
+    }
+
+    /// A short description of the current modes, for a title or status line.
+    pub fn status(&self) -> String {
+        format!(
+            "picking {:?} - bevel x{}{}{}",
+            self.pick_mode,
+            self.bevel_segments,
+            if self.box_mode { " - box select" } else { "" },
+            if self.box_mode && self.xray {
+                " (x-ray)"
+            } else {
+                ""
+            },
+        )
+    }
+
+    pub fn pick_mode(&self) -> PickMode {
+        self.pick_mode
+    }
+
+    pub fn tool(&self) -> Option<GizmoKind> {
+        self.tool
+    }
+
+    pub fn box_mode(&self) -> bool {
+        self.box_mode
+    }
+
+    pub fn xray(&self) -> bool {
+        self.xray
+    }
+
+    pub fn bevel_segments(&self) -> u32 {
+        self.bevel_segments
+    }
+
+    pub fn show_grid(&self) -> bool {
+        self.settings.show_grid
+    }
+
+    pub fn can_undo(&self) -> bool {
+        self.history.can_undo()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        self.history.can_redo()
+    }
+
+    pub fn display_mode(&self) -> DisplayMode {
+        self.settings.mode
+    }
+
+    /// The objects in tree order, for an outliner panel.
+    pub fn outline(&self) -> Vec<OutlineRow> {
+        let mut rows = Vec::new();
+        let sel = self.scene.selection();
+        let mut roots: Vec<&modeler_core::Node> =
+            self.scene.nodes().filter(|n| n.parent.is_none()).collect();
+        roots.sort_by_key(|n| n.id);
+        // Walk the tree without recursion so a deep scene cannot overflow
+        // the stack.
+        let mut stack: Vec<(&modeler_core::Node, u32)> =
+            roots.into_iter().rev().map(|n| (n, 0)).collect();
+        while let Some((node, depth)) = stack.pop() {
+            rows.push(OutlineRow {
+                id: node.id,
+                name: node.name.clone(),
+                depth,
+                selected: sel.contains_node(node.id),
+                active: sel.active() == Some(node.id),
+            });
+            let mut kids: Vec<&modeler_core::Node> = self.scene.children_of(node.id).collect();
+            kids.sort_by_key(|n| n.id);
+            stack.extend(kids.into_iter().rev().map(|k| (k, depth + 1)));
+        }
+        rows
+    }
+
+    // ---- the project ----
+
+    /// The project as text, for saving.
+    pub fn project_text(&self) -> Result<String, String> {
+        modeler_core::project::to_string(&self.scene).map_err(|e| e.to_string())
+    }
+
+    /// Replace the scene with a project's. Undo history and selection start
+    /// fresh. A bad project changes nothing.
+    pub fn load_project_text(&mut self, text: &str) -> Result<(), String> {
+        let scene = modeler_core::project::from_str(text).map_err(|e| e.to_string())?;
+        self.replace_scene(scene);
+        Ok(())
+    }
+
+    pub fn replace_scene(&mut self, scene: Scene) {
+        self.scene = scene;
+        self.history = History::new();
+        self.session = None;
+        self.hover = None;
+        self.settings.selection_rect = None;
+        self.scene_changed();
+    }
+
+    // ---- pointer ----
+
+    pub fn pointer_move(&mut self, x: f64, y: f64, mods: Modifiers) {
+        let (dx, dy) = (x - self.cursor.0, y - self.cursor.1);
+        self.cursor = (x, y);
+        if self.session.is_some() {
+            if let (Some(ray), Some(ndc)) = (self.ray_at_cursor(), self.cursor_ndc(self.cursor)) {
+                if let Some((session, _)) = &self.session {
+                    session.update(&mut self.scene, &ray, ndc, mods.ctrl);
+                }
+                self.scene_changed();
+            }
+            return;
+        }
+        let Some(button) = self.pressed else {
+            // Not dragging: light up the handle under the mouse.
+            let hover = self.handle_at_cursor();
+            if hover != self.hover {
+                self.hover = hover;
+                self.redraw = true;
+            }
+            return;
+        };
+        if button == Button::Left && self.box_mode {
+            if let (Some(a), Some(b)) =
+                (self.cursor_ndc(self.press_at), self.cursor_ndc(self.cursor))
+            {
+                self.settings.selection_rect =
+                    Some([a.0.min(b.0), a.1.min(b.1), a.0.max(b.0), a.1.max(b.1)]);
+                self.redraw = true;
+            }
+            return;
+        }
+        let height = self.size.1 as f64;
+        if button == Button::Right || mods.shift {
+            // Dragging across the whole height moves the view by its whole
+            // visible height: the scene follows the cursor.
+            self.camera.pan((dx / height) as f32, (dy / height) as f32);
+        } else {
+            // Dragging across the height swings half a turn.
+            let per_pixel = std::f32::consts::PI / height as f32;
+            self.camera
+                .orbit(dx as f32 * per_pixel, dy as f32 * per_pixel);
+        }
+        self.redraw = true;
+    }
+
+    pub fn pointer_down(&mut self, x: f64, y: f64, button: Button) {
+        self.cursor = (x, y);
+        self.pressed = Some(button);
+        self.press_at = self.cursor;
+        if button == Button::Left && self.begin_gizmo_drag() {
+            self.redraw = true;
+        }
+    }
+
+    pub fn pointer_up(&mut self, x: f64, y: f64, button: Button, mods: Modifiers) {
+        self.cursor = (x, y);
+        self.pressed = None;
+        if let Some((session, _)) = self.session.take() {
+            let _ = session.finish(&mut self.scene, &mut self.history);
+            self.scene_changed();
+            return;
+        }
+        let moved = (self.cursor.0 - self.press_at.0).hypot(self.cursor.1 - self.press_at.1);
+        if button == Button::Left && moved < CLICK_SLOP {
+            self.settings.selection_rect = None;
+            self.click(mods);
+        } else if button == Button::Left && self.box_mode {
+            self.finish_box(mods);
+        }
+        self.redraw = true;
+    }
+
+    /// Scroll or pinch. Positive `lines` zooms in.
+    pub fn wheel(&mut self, lines: f32) {
+        self.camera.zoom(0.9f32.powf(lines));
+        self.redraw = true;
+    }
+
+    // ---- keys and actions ----
+
+    /// Run the action a key stands for. `key` is the character typed (any
+    /// case) or `"Escape"`. Returns whether the key was used: false for a key
+    /// with no meaning, and for Escape when there was no drag to cancel (so a
+    /// frontend can let Escape quit).
+    /// Saving and opening are left to the frontend, which owns the files.
+    pub fn key(&mut self, key: &str, mods: Modifiers) -> bool {
+        use Action as A;
+        let lower = key.to_lowercase();
+        let action = match (lower.as_str(), mods.ctrl) {
+            ("1", false) => A::SetDisplay(DisplayMode::Solid),
+            ("2", false) => A::SetDisplay(DisplayMode::Wireframe),
+            ("3", false) => A::SetDisplay(DisplayMode::SolidWithWireframe),
+            ("o", false) => A::SetPickMode(PickMode::Object),
+            ("v", false) => A::SetPickMode(PickMode::Vertex),
+            ("e", false) => A::SetPickMode(PickMode::Edge),
+            ("f", false) => A::SetPickMode(PickMode::Face),
+            ("g", false) => A::ToggleGrid,
+            ("h", false) => A::FrameAll,
+            ("z", true) if mods.shift => A::Redo,
+            ("z", true) => A::Undo,
+            ("y", true) => A::Redo,
+            ("x", false) => A::Extrude { inward: mods.shift },
+            ("l", false) => A::LoopCut { two: mods.shift },
+            ("s", false) => A::Subdivide,
+            ("b", false) => A::Bevel { wide: mods.shift },
+            ("n", false) => A::CycleBevelSegments,
+            ("q", false) => A::ToggleBoxMode,
+            ("t", false) => A::ToggleXray,
+            ("m", false) => A::ToggleTool(GizmoKind::Move),
+            ("r", false) => A::ToggleTool(GizmoKind::Rotate),
+            ("c", false) => A::ToggleTool(GizmoKind::Scale),
+            ("escape", _) => A::Cancel,
+            _ => return false,
+        };
+        self.do_action(action)
+    }
+
+    /// Run an action. Returns false only for `Cancel` with nothing to cancel,
+    /// so a frontend can use Escape to quit. Errors from the tools are kept
+    /// for [`Editor::take_message`].
+    pub fn do_action(&mut self, action: Action) -> bool {
+        use Action as A;
+        self.redraw = true;
+        let result: Result<(), String> = match action {
+            A::SetDisplay(mode) => {
+                self.settings.mode = mode;
+                Ok(())
+            }
+            A::SetPickMode(mode) => {
+                self.pick_mode = mode;
+                Ok(())
+            }
+            A::ToggleGrid => {
+                self.settings.show_grid = !self.settings.show_grid;
+                Ok(())
+            }
+            A::FrameAll => {
+                self.camera.frame_bounds(BOUNDS_MIN, BOUNDS_MAX);
+                Ok(())
+            }
+            A::Undo => self
+                .history
+                .undo(&mut self.scene)
+                .map(|_| ())
+                .map_err(|e| e.to_string()),
+            A::Redo => self
+                .history
+                .redo(&mut self.scene)
+                .map(|_| ())
+                .map_err(|e| e.to_string()),
+            A::Extrude { inward } => self.with_active("extrude", |s, h, node| {
+                let distance = if inward { -0.5 } else { 0.5 };
+                modeler_core::extrude_selected_faces(s, h, node, distance).map(|_| ())
+            }),
+            A::LoopCut { two } => self.with_active("loop cut", |s, h, node| {
+                modeler_core::loop_cut_selected_edge(s, h, node, if two { 2 } else { 1 })
+                    .map(|_| ())
+            }),
+            A::Subdivide => self.with_active("subdivide", |s, h, node| {
+                modeler_core::subdivide_node(s, h, node, 1)
+            }),
+            A::Bevel { wide } => {
+                let (width, segments) = (if wide { 0.3 } else { 0.15 }, self.bevel_segments);
+                self.with_active("bevel", move |s, h, node| {
+                    modeler_core::bevel_selected_edges(s, h, node, width, segments).map(|_| ())
+                })
+            }
+            A::CycleBevelSegments => {
+                self.bevel_segments = match self.bevel_segments {
+                    1 => 2,
+                    2 => 4,
+                    4 => 8,
+                    _ => 1,
+                };
+                Ok(())
+            }
+            A::ToggleBoxMode => {
+                self.box_mode = !self.box_mode;
+                Ok(())
+            }
+            A::ToggleXray => {
+                self.xray = !self.xray;
+                Ok(())
+            }
+            A::ToggleTool(kind) => {
+                self.tool = if self.tool == Some(kind) {
+                    None
+                } else {
+                    Some(kind)
+                };
+                self.hover = None;
+                Ok(())
+            }
+            A::Cancel => {
+                return match self.session.take() {
+                    Some((session, _)) => {
+                        session.cancel(&mut self.scene);
+                        self.scene_changed();
+                        true
+                    }
+                    None => false,
+                };
+            }
+        };
+        match result {
+            Ok(()) => {
+                // Tools and undo change the scene; modes do not. Uploading
+                // when nothing changed is harmless, so just always do it.
+                self.scene_dirty = true;
+            }
+            Err(e) => self.message = Some(e),
+        }
+        true
+    }
+
+    /// Select an object from a panel (outliner), as one undo step.
+    pub fn select_object(&mut self, id: NodeId, op: SelectOp) {
+        if self.scene.get(id).is_none() {
+            return;
+        }
+        let next = self.scene.selection().with_node(id, op);
+        let _ = self.history.select(&mut self.scene, next);
+        self.scene_changed();
+    }
+
+    // ---- internals ----
+
+    fn scene_changed(&mut self) {
+        self.scene_dirty = true;
+        self.redraw = true;
+    }
+
+    fn with_active<E: std::fmt::Display>(
+        &mut self,
+        what: &str,
+        run: impl FnOnce(&mut Scene, &mut History, NodeId) -> Result<(), E>,
+    ) -> Result<(), String> {
+        let node = self
+            .scene
+            .selection()
+            .active()
+            .ok_or_else(|| format!("{what}: nothing is selected"))?;
+        run(&mut self.scene, &mut self.history, node).map_err(|e| format!("{what}: {e}"))
+    }
+
+    fn viewport_f32(&self) -> (f32, f32) {
+        (self.size.0 as f32, self.size.1 as f32)
+    }
+
+    fn ray_at_cursor(&self) -> Option<modeler_core::Ray> {
+        let (w, h) = self.viewport_f32();
+        self.camera
+            .pick_ray(self.cursor.0 as f32, self.cursor.1 as f32, w, h)
+    }
+
+    /// Pixels to the -1..1 coordinates picking uses.
+    fn cursor_ndc(&self, (x, y): (f64, f64)) -> Option<(f32, f32)> {
+        let (w, h) = (self.size.0 as f64, self.size.1 as f64);
+        Some(((2.0 * x / w - 1.0) as f32, (1.0 - 2.0 * y / h) as f32))
+    }
+
+    fn gizmo(&self) -> Option<Gizmo> {
+        let (_, pivot) = modeler_core::transform_target(&self.scene, self.pick_mode)?;
+        Some(Gizmo::new(
+            pivot,
+            self.camera.world_size_on_screen(pivot, 0.17),
+        ))
+    }
+
+    fn handle_at_cursor(&self) -> Option<Handle> {
+        let kind = self.tool?;
+        let (w, h) = self.viewport_f32();
+        self.gizmo()?.hit(
+            kind,
+            &self.camera.view_projection(w / h),
+            (w, h),
+            (self.cursor.0 as f32, self.cursor.1 as f32),
+            HANDLE_REACH,
+        )
+    }
+
+    fn begin_gizmo_drag(&mut self) -> bool {
+        let (Some(kind), Some(handle)) = (self.tool, self.handle_at_cursor()) else {
+            return false;
+        };
+        let (Some((target, pivot)), Some(ndc), Some(ray)) = (
+            modeler_core::transform_target(&self.scene, self.pick_mode),
+            self.cursor_ndc(self.cursor),
+            self.ray_at_cursor(),
+        ) else {
+            return false;
+        };
+        let (w, h) = self.viewport_f32();
+        let session = TransformSession::begin(
+            &self.scene,
+            &target,
+            kind,
+            handle,
+            pivot,
+            &self.camera.view_projection(w / h),
+            &ray,
+            ndc,
+        );
+        self.session = session.map(|s| (s, handle));
+        self.session.is_some()
+    }
+
+    fn click(&mut self, mods: Modifiers) {
+        let Some(ray) = self.ray_at_cursor() else {
+            return;
+        };
+        let op = if mods.ctrl {
+            SelectOp::Toggle
+        } else if mods.shift {
+            SelectOp::Add
+        } else {
+            SelectOp::Replace
+        };
+        let _ =
+            modeler_core::select_at(&mut self.scene, &mut self.history, &ray, self.pick_mode, op);
+        self.scene_changed();
+    }
+
+    fn finish_box(&mut self, mods: Modifiers) {
+        self.settings.selection_rect = None;
+        let (Some(a), Some(b)) = (self.cursor_ndc(self.press_at), self.cursor_ndc(self.cursor))
+        else {
+            return;
+        };
+        let (w, h) = self.viewport_f32();
+        let op = if mods.ctrl {
+            SelectOp::Remove
+        } else if mods.shift {
+            SelectOp::Add
+        } else {
+            SelectOp::Replace
+        };
+        let visibility = if self.xray {
+            Visibility::XRay
+        } else {
+            Visibility::VisibleOnly
+        };
+        let _ = modeler_core::box_select(
+            &mut self.scene,
+            &mut self.history,
+            &self.camera.view_projection(w / h),
+            modeler_core::ScreenRect::from_corners(a.0, a.1, b.0, b.1),
+            self.pick_mode,
+            op,
+            visibility,
+        );
+        self.scene_changed();
+    }
+}
+
+/// Red, green and blue for x, y and z; white for the middle handle; yellow
+/// for the one being used.
+fn handle_color(handle: Handle, lit: bool) -> [f32; 4] {
+    if lit {
+        return [1.0, 0.9, 0.25, 1.0];
+    }
+    match handle {
+        Handle::Axis(Axis::X) => [0.93, 0.27, 0.27, 1.0],
+        Handle::Axis(Axis::Y) => [0.5, 0.85, 0.3, 1.0],
+        Handle::Axis(Axis::Z) => [0.3, 0.55, 1.0, 1.0],
+        Handle::Uniform => [0.9, 0.9, 0.9, 1.0],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::demo::demo_scene;
+
+    const NONE: Modifiers = Modifiers {
+        shift: false,
+        ctrl: false,
+    };
+    const CTRL: Modifiers = Modifiers {
+        shift: false,
+        ctrl: true,
+    };
+
+    fn editor() -> Editor {
+        let mut e = Editor::new(demo_scene());
+        e.resize(1000, 700);
+        e
+    }
+
+    /// Where a world point lands on screen, in pixels.
+    fn screen(e: &Editor, p: Vec3) -> (f64, f64) {
+        let (w, h) = e.viewport_f32();
+        let ndc = e
+            .camera
+            .view_projection(w / h)
+            .project_point(p)
+            .expect("point is in view");
+        (
+            ((ndc.x as f64 + 1.0) / 2.0) * w as f64,
+            ((1.0 - ndc.y as f64) / 2.0) * h as f64,
+        )
+    }
+
+    fn click(e: &mut Editor, (x, y): (f64, f64), mods: Modifiers) {
+        e.pointer_move(x, y, mods);
+        e.pointer_down(x, y, Button::Left);
+        e.pointer_up(x, y, Button::Left, mods);
+    }
+
+    fn cube_id(e: &Editor) -> NodeId {
+        e.scene().nodes().find(|n| n.name == "cube").unwrap().id
+    }
+
+    fn cube_faces(e: &Editor) -> usize {
+        e.scene()
+            .get(cube_id(e))
+            .unwrap()
+            .mesh
+            .as_ref()
+            .unwrap()
+            .faces
+            .len()
+    }
+
+    #[test]
+    fn clicking_selects_and_clicking_empty_space_clears() {
+        let mut e = editor();
+        let id = cube_id(&e);
+        let at = screen(&e, Vec3::new(-3.6, 0.8, 0.0));
+        click(&mut e, at, NONE);
+        assert!(e.scene().selection().contains_node(id));
+        click(&mut e, (5.0, 5.0), NONE);
+        assert!(e.scene().selection().is_empty());
+        assert!(e.take_scene_dirty());
+        assert!(!e.take_scene_dirty());
+    }
+
+    #[test]
+    fn modifier_clicks_add_and_toggle() {
+        let mut e = editor();
+        let cube = screen(&e, Vec3::new(-3.6, 0.8, 0.0));
+        let sphere_id = e.scene().nodes().find(|n| n.name == "sphere").unwrap().id;
+        let sphere_at = e
+            .scene()
+            .world_matrix(sphere_id)
+            .unwrap()
+            .transform_point(Vec3::ZERO);
+        click(&mut e, cube, NONE);
+        let sphere_px = screen(&e, sphere_at);
+        click(
+            &mut e,
+            sphere_px,
+            Modifiers {
+                shift: true,
+                ctrl: false,
+            },
+        );
+        assert_eq!(e.scene().selection().nodes().count(), 2);
+        click(&mut e, cube, CTRL);
+        assert_eq!(e.scene().selection().nodes().count(), 1);
+    }
+
+    #[test]
+    fn dragging_orbits_and_the_wheel_zooms() {
+        let mut e = editor();
+        let before = e.camera().eye();
+        e.pointer_down(500.0, 350.0, Button::Left);
+        e.pointer_move(560.0, 350.0, NONE);
+        // The press was not a click, and the camera moved.
+        e.pointer_up(560.0, 350.0, Button::Left, NONE);
+        assert!(!e.camera().eye().approx_eq(before, 1e-4));
+        assert!(e.scene().selection().is_empty());
+        let eye = e.camera().eye();
+        e.wheel(3.0);
+        assert!(e.camera().eye().length() != eye.length());
+    }
+
+    #[test]
+    fn keys_pick_modes_and_modes_show_in_the_status() {
+        let mut e = editor();
+        assert!(e.key("e", NONE));
+        assert_eq!(e.pick_mode(), PickMode::Edge);
+        assert!(e.key("F", NONE));
+        assert_eq!(e.pick_mode(), PickMode::Face);
+        assert!(e.key("2", NONE));
+        assert_eq!(e.display_mode(), DisplayMode::Wireframe);
+        assert!(e.key("q", NONE) && e.key("t", NONE));
+        assert!(e.status().contains("box select (x-ray)"));
+        assert!(e.key("n", NONE) && e.key("n", NONE));
+        assert!(e.status().contains("bevel x4"));
+        assert!(!e.key("k", NONE));
+        // A letter with Ctrl held is not the plain letter's action.
+        assert!(!e.key("e", CTRL));
+        assert_eq!(e.pick_mode(), PickMode::Face);
+    }
+
+    #[test]
+    fn extrude_undo_and_redo_through_keys() {
+        let mut e = editor();
+        e.key("f", NONE);
+        // The top face of the cube.
+        let at = screen(&e, Vec3::new(-3.6, 1.6, 0.0));
+        click(&mut e, at, NONE);
+        assert_eq!(cube_faces(&e), 6);
+        assert!(e.key("x", NONE));
+        assert!(e.take_message().is_none());
+        assert_eq!(cube_faces(&e), 10);
+        e.key("z", CTRL);
+        assert_eq!(cube_faces(&e), 6);
+        e.key(
+            "z",
+            Modifiers {
+                shift: true,
+                ctrl: true,
+            },
+        );
+        assert_eq!(cube_faces(&e), 10);
+        e.key("z", CTRL);
+        e.key("y", CTRL);
+        assert_eq!(cube_faces(&e), 10);
+    }
+
+    #[test]
+    fn tools_with_nothing_selected_explain_themselves() {
+        let mut e = editor();
+        for key in ["x", "l", "s", "b"] {
+            assert!(e.key(key, NONE));
+            let message = e.take_message().expect(key);
+            assert!(message.contains("nothing is selected"), "{message}");
+            assert!(e.take_message().is_none());
+        }
+        // A tool that fails for another reason keeps the real reason.
+        e.select_object(cube_id(&e), SelectOp::Replace);
+        e.key("x", NONE);
+        assert!(!e.take_message().unwrap().contains("nothing is selected"));
+    }
+
+    #[test]
+    fn dragging_a_handle_moves_the_object_and_undo_puts_it_back() {
+        let mut e = editor();
+        let id = cube_id(&e);
+        e.select_object(id, SelectOp::Replace);
+        e.key("m", NONE);
+        let start = e.scene().get(id).unwrap().transform.translation;
+        let (_, pivot) = modeler_core::transform_target(e.scene(), PickMode::Object).unwrap();
+        let gizmo = e.gizmo().unwrap();
+        let line = gizmo
+            .lines(GizmoKind::Move)
+            .into_iter()
+            .find(|l| l.handle == Handle::Axis(Axis::X))
+            .unwrap();
+        let grab = screen(&e, pivot + (line.b - pivot) * 0.7);
+        e.pointer_move(grab.0, grab.1, NONE);
+        // Hovering lights the handle up.
+        assert!(e.take_redraw());
+        assert_eq!(e.hover, Some(Handle::Axis(Axis::X)));
+        e.pointer_down(grab.0, grab.1, Button::Left);
+        e.pointer_move(grab.0 + 60.0, grab.1, NONE);
+        let during = e.scene().get(id).unwrap().transform.translation;
+        assert!(during.x > start.x + 0.1, "{during:?}");
+        assert!((during.y - start.y).abs() < 1e-3 && (during.z - start.z).abs() < 1e-3);
+        e.pointer_up(grab.0 + 60.0, grab.1, Button::Left, NONE);
+        e.key("z", CTRL);
+        assert!(e
+            .scene()
+            .get(id)
+            .unwrap()
+            .transform
+            .translation
+            .approx_eq(start, 1e-5));
+    }
+
+    #[test]
+    fn escape_cancels_a_drag_and_otherwise_reports_nothing_to_cancel() {
+        let mut e = editor();
+        let id = cube_id(&e);
+        assert!(!e.key("Escape", NONE), "nothing to cancel");
+        e.select_object(id, SelectOp::Replace);
+        e.key("m", NONE);
+        let start = e.scene().get(id).unwrap().transform.translation;
+        let pivot = e.gizmo().unwrap().pivot;
+        let line = e
+            .gizmo()
+            .unwrap()
+            .lines(GizmoKind::Move)
+            .into_iter()
+            .find(|l| l.handle == Handle::Axis(Axis::X))
+            .unwrap();
+        let grab = screen(&e, pivot + (line.b - pivot) * 0.7);
+        e.pointer_move(grab.0, grab.1, NONE);
+        e.pointer_down(grab.0, grab.1, Button::Left);
+        e.pointer_move(grab.0 + 80.0, grab.1, NONE);
+        assert!(e.key("Escape", NONE));
+        assert_eq!(e.scene().get(id).unwrap().transform.translation, start);
+        // The release after a cancel does not select anything or move anything.
+        e.pointer_up(grab.0 + 80.0, grab.1, Button::Left, NONE);
+        assert_eq!(e.scene().get(id).unwrap().transform.translation, start);
+    }
+
+    #[test]
+    fn box_select_draws_a_rectangle_then_selects() {
+        let mut e = editor();
+        e.key("q", NONE);
+        e.pointer_down(10.0, 10.0, Button::Left);
+        e.pointer_move(990.0, 690.0, NONE);
+        assert!(e.frame_settings().selection_rect.is_some());
+        e.pointer_up(990.0, 690.0, Button::Left, NONE);
+        assert!(e.frame_settings().selection_rect.is_none());
+        assert_eq!(e.scene().selection().nodes().count(), 4);
+    }
+
+    #[test]
+    fn handles_are_only_drawn_with_a_tool_and_a_selection() {
+        let mut e = editor();
+        assert!(e.frame_settings().overlay_lines.is_empty());
+        e.key("r", NONE);
+        assert!(e.frame_settings().overlay_lines.is_empty());
+        e.select_object(cube_id(&e), SelectOp::Replace);
+        assert!(!e.frame_settings().overlay_lines.is_empty());
+        e.key("r", NONE);
+        assert!(e.frame_settings().overlay_lines.is_empty());
+    }
+
+    #[test]
+    fn the_outline_follows_the_tree_and_selection() {
+        let mut e = editor();
+        let rows = e.outline();
+        assert_eq!(
+            rows.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(),
+            ["cube", "sphere", "cylinder", "plane"]
+        );
+        assert!(rows.iter().all(|r| r.depth == 0 && !r.selected));
+        let sphere = rows[1].id;
+        e.select_object(sphere, SelectOp::Replace);
+        let rows = e.outline();
+        assert!(rows[1].selected && rows[1].active && !rows[0].selected);
+        e.select_object(NodeId(9999), SelectOp::Replace);
+        assert!(e.outline()[1].selected);
+        e.key("z", CTRL);
+        assert!(e.outline().iter().all(|r| !r.selected));
+    }
+
+    #[test]
+    fn project_text_round_trips_and_a_bad_project_changes_nothing() {
+        let mut e = editor();
+        let id = cube_id(&e);
+        e.select_object(id, SelectOp::Replace);
+        e.key("f", NONE);
+        let text = e.project_text().unwrap();
+        // Make a change, then load the saved text back.
+        e.key("s", NONE);
+        let smoothed = cube_faces(&e);
+        e.load_project_text(&text).unwrap();
+        assert_ne!(cube_faces(&e), smoothed);
+        assert_eq!(cube_faces(&e), 6);
+        // Loading starts fresh: no selection, nothing to undo.
+        assert!(e.scene().selection().is_empty());
+        e.key("z", CTRL);
+        assert_eq!(cube_faces(&e), 6);
+        assert!(e.take_scene_dirty());
+        // A broken file is refused and the scene stays as it was.
+        let err = e.load_project_text("{ nope").unwrap_err();
+        assert!(err.contains("line 1"), "{err}");
+        assert_eq!(cube_faces(&e), 6);
+        assert_eq!(e.outline().len(), 4);
+    }
+
+    #[test]
+    fn actions_can_be_called_by_name() {
+        let names = [
+            "solid",
+            "wire",
+            "both",
+            "pick_object",
+            "pick_vertex",
+            "pick_edge",
+            "pick_face",
+            "toggle_grid",
+            "frame_all",
+            "undo",
+            "redo",
+            "extrude",
+            "extrude_in",
+            "loop_cut",
+            "loop_cut_two",
+            "subdivide",
+            "bevel",
+            "bevel_wide",
+            "cycle_bevel_segments",
+            "toggle_box_select",
+            "toggle_xray",
+            "tool_move",
+            "tool_rotate",
+            "tool_scale",
+            "cancel",
+        ];
+        for name in names {
+            assert!(Action::from_name(name).is_some(), "{name}");
+        }
+        assert_eq!(Action::from_name("nonsense"), None);
+        let mut e = editor();
+        assert!(e.do_action(Action::from_name("pick_face").unwrap()));
+        assert_eq!(e.pick_mode(), PickMode::Face);
+        assert!(!e.can_undo() && !e.can_redo());
+        e.select_object(cube_id(&e), SelectOp::Replace);
+        assert!(e.can_undo());
+        e.do_action(Action::Undo);
+        assert!(e.can_redo());
+    }
+
+    #[test]
+    fn box_select_uses_the_rectangle_that_was_dragged() {
+        let mut e = editor();
+        e.key("q", NONE);
+        let (cx, cy) = screen(&e, Vec3::new(-3.6, 0.8, 0.0));
+        e.pointer_down(cx - 40.0, cy - 40.0, Button::Left);
+        e.pointer_move(cx + 40.0, cy + 40.0, NONE);
+        e.pointer_up(cx + 40.0, cy + 40.0, Button::Left, NONE);
+        let picked: Vec<NodeId> = e.scene().selection().nodes().collect();
+        assert_eq!(picked, vec![cube_id(&e)]);
+        // The plane sits well below the middle of the screen, so a rectangle
+        // around it only works if the vertical direction is the right way up.
+        // (Faces count when their centre is inside the box.)
+        e.key("f", NONE);
+        let plane = e.scene().nodes().find(|n| n.name == "plane").unwrap().id;
+        let at = e
+            .scene()
+            .world_matrix(plane)
+            .unwrap()
+            .transform_point(Vec3::ZERO);
+        let (px, py) = screen(&e, at);
+        e.pointer_down(px - 30.0, py - 30.0, Button::Left);
+        e.pointer_move(px + 30.0, py + 30.0, NONE);
+        e.pointer_up(px + 30.0, py + 30.0, Button::Left, NONE);
+        let picked: Vec<NodeId> = e.scene().selection().elements().map(|el| el.node).collect();
+        assert_eq!(picked, vec![plane]);
+    }
+
+    #[test]
+    fn undo_needs_ctrl_and_loading_clears_the_history() {
+        let mut e = editor();
+        e.select_object(cube_id(&e), SelectOp::Replace);
+        assert!(!e.key("z", NONE), "a bare z means nothing");
+        assert!(e.can_undo());
+        let text = e.project_text().unwrap();
+        e.load_project_text(&text).unwrap();
+        assert!(!e.can_undo() && !e.can_redo());
+    }
+
+    #[test]
+    fn the_outline_nests_children_under_parents() {
+        use modeler_core::{Node, Transform};
+        let node = |id: u32, name: &str, parent: Option<u32>| Node {
+            id: NodeId(id),
+            name: name.into(),
+            parent: parent.map(NodeId),
+            transform: Transform::IDENTITY,
+            mesh: None,
+        };
+        let scene = Scene::from_nodes(
+            vec![
+                node(0, "root", None),
+                node(1, "child b", Some(0)),
+                node(2, "grandchild", Some(1)),
+                node(3, "child a", Some(0)),
+                node(4, "other root", None),
+            ],
+            5,
+        )
+        .unwrap();
+        let rows = Editor::new(scene).outline();
+        let got: Vec<(&str, u32)> = rows.iter().map(|r| (r.name.as_str(), r.depth)).collect();
+        assert_eq!(
+            got,
+            [
+                ("root", 0),
+                ("child b", 1),
+                ("grandchild", 2),
+                ("child a", 1),
+                ("other root", 0)
+            ]
+        );
+    }
+}

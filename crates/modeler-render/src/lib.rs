@@ -7,11 +7,13 @@
 
 pub mod camera;
 pub mod demo;
+pub mod editor;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod offscreen;
 pub mod renderer;
 
 pub use camera::OrbitCamera;
+pub use editor::{Action, Button, Editor, Modifiers, OutlineRow};
 #[cfg(not(target_arch = "wasm32"))]
 pub use offscreen::{HeadlessGpu, OFFSCREEN_FORMAT};
 pub use renderer::{DisplayMode, OverlayLine, Renderer, ViewportSettings};

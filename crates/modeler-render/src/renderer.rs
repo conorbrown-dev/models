@@ -5,7 +5,6 @@ use crate::camera::OrbitCamera;
 use bytemuck::{Pod, Zeroable};
 use modeler_core::{Mat4, Mesh, Scene, Vec3};
 use std::collections::BTreeSet;
-use wgpu::util::DeviceExt;
 
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
@@ -410,13 +409,13 @@ impl Renderer {
                 normal_matrix: normal_matrix.m,
                 color: shade_for_selection(palette(node.id.0), scene, node.id),
             };
-            let uniform_buffer =
-                self.device
-                    .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                        label: Some("object uniform"),
-                        contents: bytemuck::bytes_of(&uniform),
-                        usage: wgpu::BufferUsages::UNIFORM,
-                    });
+            let uniform_buffer = upload_buffer(
+                &self.device,
+                &self.queue,
+                Some("object uniform"),
+                bytemuck::bytes_of(&uniform),
+                wgpu::BufferUsages::UNIFORM,
+            );
             let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("object bind group"),
                 layout: &self.object_layout,
@@ -425,20 +424,20 @@ impl Renderer {
                     resource: uniform_buffer.as_entire_binding(),
                 }],
             });
-            let solid_buffer = self
-                .device
-                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("solid vertices"),
-                    contents: bytemuck::cast_slice(&solid),
-                    usage: wgpu::BufferUsages::VERTEX,
-                });
-            let wire_buffer = self
-                .device
-                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("wire vertices"),
-                    contents: bytemuck::cast_slice(&wire),
-                    usage: wgpu::BufferUsages::VERTEX,
-                });
+            let solid_buffer = upload_buffer(
+                &self.device,
+                &self.queue,
+                Some("solid vertices"),
+                bytemuck::cast_slice(&solid),
+                wgpu::BufferUsages::VERTEX,
+            );
+            let wire_buffer = upload_buffer(
+                &self.device,
+                &self.queue,
+                Some("wire vertices"),
+                bytemuck::cast_slice(&wire),
+                wgpu::BufferUsages::VERTEX,
+            );
             let (selected_faces, selected_edges, selected_points) =
                 self.selected_parts(scene, node.id, mesh);
             self.objects.push(GpuObject {
@@ -492,13 +491,13 @@ impl Renderer {
         }
         let upload = |label: &str, bytes: &[u8], count: usize| {
             (count > 0).then(|| {
-                let buffer = self
-                    .device
-                    .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                        label: Some(label),
-                        contents: bytes,
-                        usage: wgpu::BufferUsages::VERTEX,
-                    });
+                let buffer = upload_buffer(
+                    &self.device,
+                    &self.queue,
+                    Some(label),
+                    bytes,
+                    wgpu::BufferUsages::VERTEX,
+                );
                 (buffer, count as u32)
             })
         };
@@ -527,12 +526,13 @@ impl Renderer {
         self.write_camera(size, camera, settings);
 
         let overlay_buffer = (!settings.overlay_lines.is_empty()).then(|| {
-            self.device
-                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("overlay lines"),
-                    contents: bytemuck::cast_slice(&settings.overlay_lines),
-                    usage: wgpu::BufferUsages::VERTEX,
-                })
+            upload_buffer(
+                &self.device,
+                &self.queue,
+                Some("overlay lines"),
+                bytemuck::cast_slice(&settings.overlay_lines),
+                wgpu::BufferUsages::VERTEX,
+            )
         });
         let depth = self.depth.as_ref().expect("created above");
         let mut encoder = self
@@ -782,4 +782,35 @@ fn palette(index: u32) -> [f32; 4] {
         [0.80, 0.74, 0.40, 1.0],
     ];
     COLORS[index as usize % COLORS.len()]
+}
+
+/// Make a buffer holding `contents`.
+///
+/// This writes through the queue rather than mapping the buffer at creation.
+/// Mapping at creation is what `create_buffer_init` does, and in browsers it
+/// failed on the second upload ("size is too large for the implementation").
+/// Writing through the queue works the same on every backend.
+fn upload_buffer(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    label: Option<&str>,
+    contents: &[u8],
+    usage: wgpu::BufferUsages,
+) -> wgpu::Buffer {
+    // Writes must be a multiple of four bytes long.
+    let size = (contents.len() as u64).div_ceil(4) * 4;
+    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        label,
+        size: size.max(4),
+        usage: usage | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    if size as usize == contents.len() {
+        queue.write_buffer(&buffer, 0, contents);
+    } else {
+        let mut padded = contents.to_vec();
+        padded.resize(size as usize, 0);
+        queue.write_buffer(&buffer, 0, &padded);
+    }
+    buffer
 }
