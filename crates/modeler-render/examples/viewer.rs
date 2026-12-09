@@ -6,6 +6,7 @@
 //!   Ctrl+Z / Ctrl+Shift+Z     undo / redo
 //!   Ctrl+S / Ctrl+O           save / reopen the project file (viewer [file])
 //!   O / V / E / F              pick objects / points / edges / faces
+//!   B / N                      bevel selected edges / cycle bevel roundness (1, 2, 4, 8)
 //!   H                          frame all   G           toggle grid
 //!   M / R / C                  move / rotate / scale handles (press again to hide);
 //!                              drag a handle, Ctrl snaps, Esc cancels
@@ -49,6 +50,8 @@ struct App {
     session: Option<(TransformSession, Handle)>,
     /// T: box select also takes things hidden behind other things.
     xray: bool,
+    /// N: how many strips a bevel is made of (1 is flat, more is rounded).
+    bevel_segments: u32,
     dragging: Option<MouseButton>,
     /// Where the mouse button went down, to tell a click from a drag.
     press_at: (f64, f64),
@@ -74,6 +77,7 @@ impl App {
             hover: None,
             session: None,
             xray: false,
+            bevel_segments: 1,
             dragging: None,
             press_at: (0.0, 0.0),
             modifiers: ModifiersState::empty(),
@@ -241,9 +245,10 @@ impl App {
     fn update_title(&self) {
         if let Some(gfx) = &self.gfx {
             gfx.window.set_title(&format!(
-                "modeler viewport - {} - picking {:?}{}{}",
+                "modeler viewport - {} - picking {:?} - bevel x{}{}{}",
                 self.file.display(),
                 self.pick_mode,
+                self.bevel_segments,
                 if self.box_mode { " - box select" } else { "" },
                 if self.box_mode && self.xray {
                     " (x-ray)"
@@ -602,6 +607,7 @@ impl ApplicationHandler for App {
                             &mut self.history,
                             node,
                             width,
+                            self.bevel_segments,
                         ) {
                             Ok(_) => self.refresh_scene(),
                             Err(e) => {
@@ -609,6 +615,16 @@ impl ApplicationHandler for App {
                                 return;
                             }
                         }
+                    }
+                    Key::Character("n") | Key::Character("N") => {
+                        // Cycle how round the next bevel is: 1, 2, 4, 8 strips.
+                        self.bevel_segments = match self.bevel_segments {
+                            1 => 2,
+                            2 => 4,
+                            4 => 8,
+                            _ => 1,
+                        };
+                        self.update_title();
                     }
                     Key::Character("q") | Key::Character("Q") => {
                         self.box_mode = !self.box_mode;

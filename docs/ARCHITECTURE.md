@@ -112,7 +112,15 @@ inside the web UI.
   become the selection. Refused with a clear error for: no edges, a bad width,
   an edge on an open border or ending at a border point, a width larger than
   the edges can give, and corners that are flat, razor-sharp, or bend the
-  wrong way (concave faces). One flat strip only: no rounded profile yet.
+  wrong way (concave faces).
+  **Segments:** with more than one segment (up to 32) the flat strip becomes a
+  row of narrower strips. At each end of the edge the cross-section is a
+  smooth arc running from the point on one face to the point on the other,
+  pulled toward the old sharp corner so it meets both faces without a kink
+  (a true circle when the bevel is symmetric, which is checked in the tests).
+  Where the arc leaves a gap against a flat neighbouring face, a thin sliver
+  face closes it; where bevelled edges meet, the corner cap simply follows the
+  arcs. One segment gives exactly the old flat bevel.
 - **boxselect**: drag a rectangle on screen and select what is inside, for
   objects, points, edges or faces. Points count if they land in the box, edges
   if any part passes through it, faces if their centre is inside, objects if
@@ -220,8 +228,9 @@ inside the web UI.
 
 1. Run the embedding prototypes on real hardware and pick the UI shell.
 2. Pixel-tolerance picking; lasso and paint select.
-3. Bevel with several segments (a rounded profile), and bevelling vertices.
-   (Extrude, loop cut, bevel and subdivision are done.)
+3. Bevelling vertices, and smoother corner patches for rounded bevels (the
+   caps are single faces, so they are slightly faceted).
+   (Extrude, loop cut, bevel with segments and subdivision are done.)
    Subdivision could also get edge creases and a live "modifier" form that
    keeps the original mesh instead of replacing it.
 4. Renderer polish: anti-aliasing, smooth shading option, updating only

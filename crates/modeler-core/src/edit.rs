@@ -18,6 +18,8 @@ pub enum EditError {
     ZeroCuts,
     /// A bevel width must be a positive number.
     InvalidWidth,
+    /// A bevel needs at least one segment.
+    ZeroSegments,
     /// The bevel is wider than the edges it has to slide along.
     WidthTooLarge,
     /// A bevelled edge lies on an open border (only one face touches it).
@@ -62,6 +64,7 @@ impl std::fmt::Display for EditError {
             EditError::NothingSelected => write!(f, "no faces selected"),
             EditError::ZeroLevels => write!(f, "subdivision needs at least one level"),
             EditError::TooLarge => write!(f, "the subdivided mesh would be too large"),
+            EditError::ZeroSegments => write!(f, "a bevel needs at least one segment"),
             EditError::InvalidWidth => write!(f, "the bevel width must be a positive number"),
             EditError::WidthTooLarge => write!(f, "the bevel is wider than the edges allow"),
             EditError::BoundaryEdge(a, b) => {

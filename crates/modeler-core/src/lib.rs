@@ -20,7 +20,7 @@ pub mod selection;
 pub mod subdivide;
 pub mod transform_tool;
 
-pub use bevel::{bevel_edges, bevel_selected_edges, Bevel};
+pub use bevel::{bevel_edges, bevel_edges_rounded, bevel_selected_edges, Bevel, MAX_SEGMENTS};
 pub use boxselect::{box_pick, box_select, BoxHit, ScreenRect, Visibility};
 pub use edit::{
     extrude_faces, extrude_faces_along_normal, extrude_selected_faces, loop_cut,

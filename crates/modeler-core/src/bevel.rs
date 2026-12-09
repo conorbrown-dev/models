@@ -22,7 +22,12 @@
 //! with nothing on its other side) and filled, which produces the triangular
 //! corner caps you see on a fully bevelled cube.
 //!
-//! This version makes one flat strip per edge (no rounded profile yet).
+//! With more than one segment the flat strip is replaced by a row of
+//! narrower strips whose cross-section is a smooth arc. The arc starts on one
+//! face and ends on the other, and leans toward the old sharp corner, which is
+//! what makes it meet both faces without a visible kink. The corner caps stay
+//! as single faces whose outline follows the arcs, so they are slightly
+//! faceted when there are many segments.
 
 use crate::edit::{commit_mesh_edit, EditError};
 use crate::halfedge::{HalfEdgeError, HalfEdgeMesh};
@@ -37,7 +42,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 #[derive(Clone, Debug)]
 pub struct Bevel {
     pub mesh: Mesh,
-    /// The new strip faces, one per bevelled edge.
+    /// The new strip faces: one per bevelled edge, or one per segment of each.
     pub strip_faces: Vec<u32>,
     /// Faces added to close the gaps where bevelled edges meet.
     pub cap_faces: Vec<u32>,
@@ -57,6 +62,42 @@ fn key(a: u32, b: u32) -> (u32, u32) {
 /// open border. Faces keep their numbers; strips and caps are added at the end,
 /// and points no longer used are removed (so point numbers change).
 pub fn bevel_edges(mesh: &Mesh, edges: &[(u32, u32)], width: f32) -> Result<Bevel, EditError> {
+    bevel_edges_rounded(mesh, edges, width, 1)
+}
+
+/// The most segments one bevel may have.
+pub const MAX_SEGMENTS: u32 = 32;
+
+/// A point `t` (0 to 1) of the way along the arc from `a` to `b` that bulges
+/// toward `corner`. This is a circular arc when the corner is equally far from
+/// both ends, and a smooth rounded curve otherwise.
+fn arc_point(a: Vec3, corner: Vec3, b: Vec3, t: f32) -> Vec3 {
+    let to_corner = (corner - a).normalized();
+    let from_corner = (b - corner).normalized();
+    // How much the direction turns at the corner decides how strongly the
+    // curve is pulled toward it: a gentle turn needs almost no pull.
+    let turn_cos = to_corner.dot(from_corner).clamp(-1.0, 1.0);
+    let pull = ((1.0 + turn_cos) * 0.5).sqrt().max(0.05);
+    let (u, w) = (1.0 - t, pull);
+    let weights = (u * u, 2.0 * w * u * t, t * t);
+    let total = weights.0 + weights.1 + weights.2;
+    (a * weights.0 + corner * weights.1 + b * weights.2) * (1.0 / total)
+}
+
+/// Like [`bevel_edges`], but each edge becomes `segments` strips following a
+/// rounded profile instead of one flat strip.
+pub fn bevel_edges_rounded(
+    mesh: &Mesh,
+    edges: &[(u32, u32)],
+    width: f32,
+    segments: u32,
+) -> Result<Bevel, EditError> {
+    if segments == 0 {
+        return Err(EditError::ZeroSegments);
+    }
+    if segments > MAX_SEGMENTS {
+        return Err(EditError::TooLarge);
+    }
     if edges.is_empty() {
         return Err(EditError::NothingSelected);
     }
@@ -255,12 +296,37 @@ pub fn bevel_edges(mesh: &Mesh, edges: &[(u32, u32)], width: f32) -> Result<Beve
         let b_f1 = repl[&(f1, b)][0];
         let a_f2 = repl[&(f2, a)][0];
         let b_f2 = *repl[&(f2, b)].last().unwrap();
-        let mut strip = vec![b_f1, a_f1, a_f2, b_f2];
-        strip.dedup();
-        if strip.len() > 1 && strip.first() == strip.last() {
-            strip.pop();
+        // The profile at each end: from the point on one face to the point on
+        // the other, bulging toward the old corner.
+        let mut ends: Vec<Vec<u32>> = Vec::new();
+        for (end, p1, p2) in [(a, a_f1, a_f2), (b, b_f1, b_f2)] {
+            let mut row = vec![p1];
+            for k in 1..segments {
+                if p1 == p2 {
+                    row.push(p1);
+                } else {
+                    let t = k as f32 / segments as f32;
+                    let p = arc_point(
+                        positions[p1 as usize],
+                        mesh.positions[end as usize],
+                        positions[p2 as usize],
+                        t,
+                    );
+                    positions.push(p);
+                    row.push((positions.len() - 1) as u32);
+                }
+            }
+            row.push(p2);
+            ends.push(row);
         }
-        faces.push(strip);
+        for r in 0..segments as usize {
+            let mut strip = vec![ends[1][r], ends[0][r], ends[0][r + 1], ends[1][r + 1]];
+            strip.dedup();
+            if strip.len() > 1 && strip.first() == strip.last() {
+                strip.pop();
+            }
+            faces.push(strip);
+        }
     }
     let strip_faces: Vec<u32> = (nf..faces.len()).map(|i| i as u32).collect();
 
@@ -355,6 +421,7 @@ pub fn bevel_selected_edges(
     history: &mut History,
     node: NodeId,
     width: f32,
+    segments: u32,
 ) -> Result<Bevel, EditError> {
     let before = scene
         .get(node)
@@ -371,7 +438,7 @@ pub fn bevel_selected_edges(
             _ => None,
         })
         .collect();
-    let bevel = bevel_edges(&before, &edges, width)?;
+    let bevel = bevel_edges_rounded(&before, &edges, width, segments)?;
     let kinds: Vec<ElementKind> = bevel
         .strip_faces
         .iter()
@@ -604,7 +671,7 @@ mod tests {
         let mesh_before = scene.get(id).unwrap().mesh.clone();
         let sel_before = scene.selection().clone();
 
-        let b = bevel_selected_edges(&mut scene, &mut history, id, 0.2).unwrap();
+        let b = bevel_selected_edges(&mut scene, &mut history, id, 0.2, 1).unwrap();
         assert_eq!(scene.get(id).unwrap().mesh.as_ref().unwrap(), &b.mesh);
         for &f in &b.strip_faces {
             assert!(scene.selection().contains_element(Element {
@@ -615,6 +682,176 @@ mod tests {
         history.undo(&mut scene).unwrap();
         assert_eq!(scene.get(id).unwrap().mesh, mesh_before);
         assert_eq!(scene.selection(), &sel_before);
+        history.redo(&mut scene).unwrap();
+        assert_eq!(scene.get(id).unwrap().mesh.as_ref().unwrap(), &b.mesh);
+    }
+
+    // ---- rounded profiles ----
+
+    #[test]
+    fn one_segment_is_the_flat_bevel() {
+        let a = bevel_edges(&cube(), &all_edges(&cube()), 0.2).unwrap();
+        let b = bevel_edges_rounded(&cube(), &all_edges(&cube()), 0.2, 1).unwrap();
+        assert_eq!(a.mesh, b.mesh);
+    }
+
+    #[test]
+    fn segments_are_validated() {
+        assert_eq!(
+            bevel_edges_rounded(&cube(), &[(0, 1)], 0.2, 0).unwrap_err(),
+            EditError::ZeroSegments
+        );
+        assert_eq!(
+            bevel_edges_rounded(&cube(), &[(0, 1)], 0.2, MAX_SEGMENTS + 1).unwrap_err(),
+            EditError::TooLarge
+        );
+        bevel_edges_rounded(&cube(), &[(0, 1)], 0.2, MAX_SEGMENTS).unwrap();
+    }
+
+    #[test]
+    fn one_edge_with_segments_adds_a_row_of_strips() {
+        for n in 1..=6u32 {
+            let b = bevel_edges_rounded(&cube(), &[(0, 1)], 0.2, n).unwrap();
+            let m = &b.mesh;
+            assert_eq!(b.strip_faces.len(), n as usize);
+            // With a rounded profile, each end of the strip needs a thin
+            // sliver face to close the gap between the arc and the flat end
+            // of the cube.
+            let slivers = if n > 1 { 2 } else { 0 };
+            assert_eq!(b.cap_faces.len(), slivers);
+            assert_eq!(m.faces.len(), 6 + n as usize + slivers);
+            // Two new points per extra row, on top of the flat bevel's ten.
+            assert_eq!(m.positions.len(), 10 + 2 * (n as usize - 1));
+            assert!(m.is_closed());
+            assert_eq!(euler(m), 2);
+            m.validate().unwrap();
+        }
+    }
+
+    #[test]
+    fn the_profile_is_a_true_circular_arc() {
+        // Cube edge 0-1 runs along x at y = z = -1 (the cube is 2 wide). A
+        // circle tangent to both faces with radius w has its centre w in from
+        // each of them.
+        let w = 0.4;
+        let b = bevel_edges_rounded(&cube(), &[(0, 1)], w, 6).unwrap();
+        let m = &b.mesh;
+        let mut seen = std::collections::HashSet::new();
+        for &f in &b.strip_faces {
+            for &v in &m.faces[f as usize] {
+                seen.insert(v);
+                let p = m.positions[v as usize];
+                let (dy, dz) = (p.y - (-1.0 + w), p.z - (-1.0 + w));
+                assert!(
+                    ((dy * dy + dz * dz).sqrt() - w).abs() < EPS,
+                    "point {p:?} is off the circle"
+                );
+            }
+        }
+        // 7 points across at each of the two ends.
+        assert_eq!(seen.len(), 14);
+        // The arc points move steadily from one face to the other.
+        let mut zs: Vec<f32> = seen
+            .iter()
+            .map(|&v| m.positions[v as usize])
+            .filter(|p| p.x < 0.0)
+            .map(|p| p.z)
+            .collect();
+        zs.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        zs.dedup_by(|a, b| (*a - *b).abs() < 1e-6);
+        assert_eq!(zs.len(), 7);
+    }
+
+    #[test]
+    fn rounding_keeps_more_material_than_a_flat_cut() {
+        let flat = bevel_edges_rounded(&cube(), &[(0, 1)], 0.4, 1)
+            .unwrap()
+            .mesh
+            .signed_volume();
+        let round = bevel_edges_rounded(&cube(), &[(0, 1)], 0.4, 8)
+            .unwrap()
+            .mesh
+            .signed_volume();
+        // The exact cut removes (1 - pi/4) * w^2 * length, about 0.0275 * 2 * ...
+        let exact = 8.0 - (1.0 - std::f32::consts::FRAC_PI_4) * 0.4 * 0.4 * 2.0;
+        assert!(round > flat);
+        assert!((round - exact).abs() < 0.003, "{round} vs {exact}");
+    }
+
+    #[test]
+    fn a_fully_rounded_cube_stays_closed_and_valid() {
+        for n in [2u32, 3, 5] {
+            let b = bevel_edges_rounded(&cube(), &all_edges(&cube()), 0.3, n).unwrap();
+            let m = &b.mesh;
+            assert_eq!(b.strip_faces.len(), 12 * n as usize);
+            assert_eq!(b.cap_faces.len(), 8);
+            assert!(m.is_closed());
+            assert_eq!(euler(m), 2);
+            m.validate().unwrap();
+            // Every cap outline now follows three arcs.
+            assert!(b
+                .cap_faces
+                .iter()
+                .all(|&f| m.faces[f as usize].len() == 3 * n as usize));
+            let v = m.signed_volume();
+            assert!(v < 8.0 && v > 8.0 - 12.0 * 0.09 * 2.0, "{v}");
+        }
+    }
+
+    #[test]
+    fn rounded_bevel_on_a_rim_and_a_sphere() {
+        let top = [(3, 7), (7, 6), (6, 2), (2, 3)];
+        let b = bevel_edges_rounded(&cube(), &top, 0.2, 4).unwrap();
+        assert!(b.mesh.is_closed());
+        assert_eq!(euler(&b.mesh), 2);
+        let sphere = uv_sphere(1.0, 12, 8);
+        let he = HalfEdgeMesh::from_mesh(&sphere).unwrap();
+        // One ring of the sphere's edges, away from the poles.
+        let ring: Vec<(u32, u32)> = he
+            .edges()
+            .iter()
+            .map(|&h| (he.origin(h).0, he.dest(h).0))
+            .filter(|&(a, b)| {
+                let (pa, pb) = (sphere.positions[a as usize], sphere.positions[b as usize]);
+                (pa.y - pb.y).abs() < 1e-6 && pa.y.abs() < 0.2
+            })
+            .collect();
+        assert!(!ring.is_empty());
+        let r = bevel_edges_rounded(&sphere, &ring, 0.03, 3).unwrap();
+        assert!(r.mesh.is_closed());
+        assert_eq!(euler(&r.mesh), 2);
+    }
+
+    #[test]
+    fn rounded_bevel_is_one_undo_step() {
+        let mut scene = Scene::new();
+        let mut history = History::new();
+        let id = scene.allocate_id();
+        history
+            .execute(
+                &mut scene,
+                Command::AddNode(Node {
+                    id,
+                    name: "cube".into(),
+                    parent: None,
+                    transform: crate::math::Transform::IDENTITY,
+                    mesh: Some(cube()),
+                }),
+            )
+            .unwrap();
+        let after = scene.selection().with_node(id, SelectOp::Add).with_element(
+            Element {
+                node: id,
+                kind: ElementKind::edge(0, 1),
+            },
+            SelectOp::Add,
+        );
+        history.select(&mut scene, after).unwrap();
+        let b = bevel_selected_edges(&mut scene, &mut history, id, 0.2, 4).unwrap();
+        assert_eq!(scene.selection().elements().count(), 4);
+        assert_eq!(b.strip_faces.len(), 4);
+        history.undo(&mut scene).unwrap();
+        assert_eq!(scene.get(id).unwrap().mesh.as_ref().unwrap(), &cube());
         history.redo(&mut scene).unwrap();
         assert_eq!(scene.get(id).unwrap().mesh.as_ref().unwrap(), &b.mesh);
     }
