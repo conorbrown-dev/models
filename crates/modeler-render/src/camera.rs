@@ -93,6 +93,14 @@ impl OrbitCamera {
         Ray::from_screen(&self.view_projection(width / height), ndc_x, ndc_y)
     }
 
+    /// A length in world units that appears as `screen_fraction` of the
+    /// viewport's height at the given point, however far away it is. Use it to
+    /// size handles that should look the same on screen at any distance.
+    pub fn world_size_on_screen(&self, point: Vec3, screen_fraction: f32) -> f32 {
+        let distance = (point - self.eye()).dot(self.forward()).max(self.near);
+        2.0 * distance * (self.fov_y * 0.5).tan() * screen_fraction
+    }
+
     /// Swing the camera around the target. `dx` and `dy` are radians:
     /// positive `dx` moves the camera to the right of where it was looking,
     /// positive `dy` lifts it higher.
@@ -252,5 +260,25 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn handle_size_keeps_the_same_share_of_the_screen() {
+        let cam = OrbitCamera::default();
+        let near = cam.target;
+        let far = cam.target + cam.forward() * (cam.distance * 3.0);
+        let (a, b) = (
+            cam.world_size_on_screen(near, 0.2),
+            cam.world_size_on_screen(far, 0.2),
+        );
+        // Four times as far from the camera: four times as long in the world.
+        assert!(((b / a) - 4.0).abs() < 1e-3, "{a} {b}");
+        // And a handle that long, placed there, really covers that much screen.
+        let right = cam.right();
+        let vp = cam.view_projection(1.0);
+        let top = vp.project_point(near).unwrap();
+        let end = vp.project_point(near + right * a).unwrap();
+        // 0.2 of the height is 0.4 in the -1..1 range.
+        assert!(((end.x - top.x) - 0.4).abs() < 1e-3, "{}", end.x - top.x);
     }
 }

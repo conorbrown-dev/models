@@ -14,4 +14,4 @@ pub mod renderer;
 pub use camera::OrbitCamera;
 #[cfg(not(target_arch = "wasm32"))]
 pub use offscreen::{HeadlessGpu, OFFSCREEN_FORMAT};
-pub use renderer::{DisplayMode, Renderer, ViewportSettings};
+pub use renderer::{DisplayMode, OverlayLine, Renderer, ViewportSettings};

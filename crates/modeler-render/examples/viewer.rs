@@ -6,11 +6,15 @@
 //!   Ctrl+Z / Ctrl+Shift+Z     undo / redo
 //!   O / V / E / F              pick objects / points / edges / faces
 //!   H                          frame all   G           toggle grid
+//!   M / R / C                  move / rotate / scale handles (press again to hide);
+//!                              drag a handle, Ctrl snaps, Esc cancels
 //!
 //!     cargo run -p modeler-render --example viewer
 
-use modeler_core::{History, PickMode, SelectOp, Vec3};
-use modeler_render::{demo::demo_scene, DisplayMode, OrbitCamera, Renderer, ViewportSettings};
+use modeler_core::{Gizmo, GizmoKind, Handle, History, PickMode, SelectOp, TransformSession, Vec3};
+use modeler_render::{
+    demo::demo_scene, DisplayMode, OrbitCamera, OverlayLine, Renderer, ViewportSettings,
+};
 use std::sync::Arc;
 use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalSize;
@@ -37,6 +41,11 @@ struct App {
     pick_mode: PickMode,
     /// Q: left-drag draws a selection box instead of orbiting.
     box_mode: bool,
+    /// M, R or C: which handles are showing.
+    tool: Option<GizmoKind>,
+    /// The handle under the mouse, and the one being dragged.
+    hover: Option<Handle>,
+    session: Option<(TransformSession, Handle)>,
     /// T: box select also takes things hidden behind other things.
     xray: bool,
     dragging: Option<MouseButton>,
@@ -58,6 +67,9 @@ impl App {
             history: History::new(),
             pick_mode: PickMode::Object,
             box_mode: false,
+            tool: None,
+            hover: None,
+            session: None,
             xray: false,
             dragging: None,
             press_at: (0.0, 0.0),
@@ -135,6 +147,29 @@ impl App {
             _ => return,
         };
         let view = frame.texture.create_view(&Default::default());
+        let active = self.session.as_ref().map(|(_, h)| *h).or(self.hover);
+        self.settings.overlay_lines = match self.tool {
+            Some(kind) => match modeler_core::transform_target(&self.scene, self.pick_mode) {
+                Some((_, pivot)) => {
+                    let size = self.camera.world_size_on_screen(pivot, 0.17);
+                    Gizmo::new(pivot, size)
+                        .lines(kind)
+                        .into_iter()
+                        .map(|l| {
+                            let color = handle_color(l.handle, active == Some(l.handle));
+                            OverlayLine {
+                                a: [l.a.x, l.a.y, l.a.z],
+                                b: [l.b.x, l.b.y, l.b.z],
+                                color,
+                                width_px: l.width_px,
+                            }
+                        })
+                        .collect()
+                }
+                None => Vec::new(),
+            },
+            None => Vec::new(),
+        };
         gfx.renderer.render(
             &view,
             (gfx.config.width, gfx.config.height),
@@ -185,6 +220,65 @@ impl App {
                 },
             ));
         }
+    }
+
+    /// The handle under the mouse for the current tool, if any.
+    fn handle_at_cursor(&self) -> Option<Handle> {
+        let kind = self.tool?;
+        let gfx = self.gfx.as_ref()?;
+        let (_, pivot) = modeler_core::transform_target(&self.scene, self.pick_mode)?;
+        let (w, h) = (gfx.config.width as f32, gfx.config.height as f32);
+        let gizmo = Gizmo::new(pivot, self.camera.world_size_on_screen(pivot, 0.17));
+        gizmo.hit(
+            kind,
+            &self.camera.view_projection(w / h),
+            (w, h),
+            (self.last_cursor.0 as f32, self.last_cursor.1 as f32),
+            10.0,
+        )
+    }
+
+    /// Start dragging the handle under the mouse, if there is one.
+    fn begin_gizmo_drag(&mut self) -> bool {
+        let (Some(kind), Some(handle)) = (self.tool, self.handle_at_cursor()) else {
+            return false;
+        };
+        let (Some((target, pivot)), Some(ndc), Some(gfx)) = (
+            modeler_core::transform_target(&self.scene, self.pick_mode),
+            self.to_ndc(self.last_cursor),
+            self.gfx.as_ref(),
+        ) else {
+            return false;
+        };
+        let (w, h) = (gfx.config.width as f32, gfx.config.height as f32);
+        let Some(ray) =
+            self.camera
+                .pick_ray(self.last_cursor.0 as f32, self.last_cursor.1 as f32, w, h)
+        else {
+            return false;
+        };
+        let session = TransformSession::begin(
+            &self.scene,
+            &target,
+            kind,
+            handle,
+            pivot,
+            &self.camera.view_projection(w / h),
+            &ray,
+            ndc,
+        );
+        self.session = session.map(|s| (s, handle));
+        self.session.is_some()
+    }
+
+    fn set_tool(&mut self, kind: GizmoKind) {
+        self.tool = if self.tool == Some(kind) {
+            None
+        } else {
+            Some(kind)
+        };
+        self.hover = None;
+        self.redraw();
     }
 
     /// Screen position in pixels to the -1..1 coordinates picking uses.
@@ -268,9 +362,17 @@ impl ApplicationHandler for App {
                     ElementState::Pressed => {
                         self.dragging = Some(button);
                         self.press_at = self.last_cursor;
+                        if button == MouseButton::Left && self.begin_gizmo_drag() {
+                            self.redraw();
+                        }
                     }
                     ElementState::Released => {
                         self.dragging = None;
+                        if let Some((session, _)) = self.session.take() {
+                            let _ = session.finish(&mut self.scene, &mut self.history);
+                            self.refresh_scene();
+                            return;
+                        }
                         // Hardly any movement since the press: a click, not a drag.
                         let moved = (self.last_cursor.0 - self.press_at.0)
                             .hypot(self.last_cursor.1 - self.press_at.1);
@@ -289,7 +391,37 @@ impl ApplicationHandler for App {
                     position.y - self.last_cursor.1,
                 );
                 self.last_cursor = (position.x, position.y);
-                let Some(button) = self.dragging else { return };
+                if let Some((session, _)) = &self.session {
+                    if let (Some(gfx), Some(ndc)) =
+                        (self.gfx.as_ref(), self.to_ndc(self.last_cursor))
+                    {
+                        let (w, h) = (gfx.config.width as f32, gfx.config.height as f32);
+                        if let Some(ray) = self.camera.pick_ray(
+                            self.last_cursor.0 as f32,
+                            self.last_cursor.1 as f32,
+                            w,
+                            h,
+                        ) {
+                            session.update(
+                                &mut self.scene,
+                                &ray,
+                                ndc,
+                                self.modifiers.control_key(),
+                            );
+                            self.refresh_scene();
+                        }
+                    }
+                    return;
+                }
+                let Some(button) = self.dragging else {
+                    // Not dragging: light up the handle under the mouse.
+                    let hover = self.handle_at_cursor();
+                    if hover != self.hover {
+                        self.hover = hover;
+                        self.redraw();
+                    }
+                    return;
+                };
                 if button == MouseButton::Left && self.box_mode {
                     if let (Some(a), Some(b)) =
                         (self.to_ndc(self.press_at), self.to_ndc(self.last_cursor))
@@ -443,7 +575,18 @@ impl ApplicationHandler for App {
                         self.xray = !self.xray;
                         self.update_title();
                     }
-                    Key::Named(NamedKey::Escape) => event_loop.exit(),
+                    Key::Character("m") | Key::Character("M") => self.set_tool(GizmoKind::Move),
+                    Key::Character("r") | Key::Character("R") => self.set_tool(GizmoKind::Rotate),
+                    Key::Character("c") | Key::Character("C") => self.set_tool(GizmoKind::Scale),
+                    Key::Named(NamedKey::Escape) => {
+                        // Escape abandons a drag in progress; otherwise it quits.
+                        if let Some((session, _)) = self.session.take() {
+                            session.cancel(&mut self.scene);
+                            self.refresh_scene();
+                        } else {
+                            event_loop.exit();
+                        }
+                    }
                     _ => return,
                 }
                 self.redraw();
@@ -459,4 +602,19 @@ fn main() {
     event_loop
         .run_app(&mut App::new())
         .expect("event loop failed");
+}
+
+/// Red, green and blue for x, y and z; white for the middle handle; yellow
+/// for the one being used.
+fn handle_color(handle: Handle, lit: bool) -> [f32; 4] {
+    use modeler_core::Axis;
+    if lit {
+        return [1.0, 0.9, 0.25, 1.0];
+    }
+    match handle {
+        Handle::Axis(Axis::X) => [0.93, 0.27, 0.27, 1.0],
+        Handle::Axis(Axis::Y) => [0.5, 0.85, 0.3, 1.0],
+        Handle::Axis(Axis::Z) => [0.3, 0.55, 1.0, 1.0],
+        Handle::Uniform => [0.9, 0.9, 0.9, 1.0],
+    }
 }

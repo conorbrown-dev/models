@@ -122,6 +122,21 @@ inside the web UI.
   Add, Remove and Toggle all work, run through the history as one undo step.
   The renderer can draw the rubber-band rectangle itself
   (`ViewportSettings::selection_rect`).
+- **gizmo**: the shape of the move, rotate and scale handles, which handle the
+  mouse is over (nearest within a few pixels, on screen), and how a drag
+  becomes a number: a distance along an axis (the nearest point on the axis
+  to the mouse's line of sight), an angle (where the line of sight meets the
+  plane the ring lies in), or a stretch factor.
+- **transform_tool**: a drag *session*. It remembers how everything looked when
+  the mouse went down; every mouse move recomputes the total change from those
+  originals and applies it live (so nothing drifts), and only releasing the
+  mouse records one undo step. It works on whole objects (about the average
+  position of the selected ones; an object whose parent is also selected is
+  left to its parent) or on the points of selected points, edges and faces
+  (corrected for the object's own position, turn and size), always about the
+  average position. Handles line up with the world axes. Ctrl snaps to
+  quarter units, 15 degrees and tenths. The middle scale handle uses a softened
+  distance ratio so grabbing it on the pivot does not jump.
 - **obj**: read and write Wavefront OBJ, the plain-text format every 3D tool opens.
 
 ## What `modeler-render` contains today
@@ -140,6 +155,12 @@ inside the web UI.
   and points are drawn as flat quads that stay a fixed number of pixels in size
   at any zoom. All of it is hidden behind nearer surfaces. Selections that no
   longer fit the mesh are skipped.
+- **overlays**: lines drawn on top of everything with their own colour and
+  thickness (`ViewportSettings::overlay_lines`), used for the move, rotate and
+  scale handles, and a rubber-band rectangle for box select
+  (`selection_rect`). `OrbitCamera::world_size_on_screen` gives a length that
+  covers a fixed share of the screen at any distance, so handles stay the same
+  size on screen as you zoom.
 - **offscreen**: renders a frame with no window and reads the pixels back.
   The test suite uses it to check real rendered images, including on a
   machine with only a software GPU.
@@ -159,6 +180,12 @@ inside the web UI.
   There is no "near miss" pixel tolerance, so you cannot pick a vertex by
   clicking just outside the object's outline.
 - Highlighted edges with an end behind the camera are not drawn.
+- Gizmo handles only line up with the world axes (no local or view
+  orientation), and there are no plane handles or free move yet. Scaling a
+  turned object along a world axis would need a shear, which an object's
+  position, rotation and scale cannot hold, so the shear is dropped and the
+  result is approximate. A rotation ring cannot be dragged when the camera is
+  exactly level with its plane (the mouse's line of sight never meets it).
 - Box select checks every candidate against every triangle in the scene, so it
   will need the same spatial index as picking for big scenes. An object much
   larger than the box, with no point inside it, is not picked. Edges with an

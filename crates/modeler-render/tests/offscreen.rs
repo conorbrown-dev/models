@@ -456,3 +456,75 @@ fn selection_rectangle_has_a_bright_border_and_a_faint_fill() {
         );
     }
 }
+
+#[test]
+fn overlay_lines_draw_on_top_of_everything_with_their_own_colour_and_width() {
+    use modeler_render::OverlayLine;
+    let Some(gpu) = gpu() else { return };
+    let mut r = gpu.renderer();
+    r.set_scene(&cube_scene());
+    let line = |a: [f32; 3], b: [f32; 3], color, width_px| OverlayLine {
+        a,
+        b,
+        color,
+        width_px,
+    };
+    let with = |lines: Vec<OverlayLine>, r: &mut Renderer| {
+        r.render_to_rgba(
+            W,
+            H,
+            &front_camera(),
+            &ViewportSettings {
+                show_grid: false,
+                overlay_lines: lines,
+                ..Default::default()
+            },
+        )
+    };
+    let plain = with(vec![], &mut r);
+    // A thick red line passing *behind* the cube (z = -5) across the middle.
+    let img = with(
+        vec![line(
+            [-4.0, 0.0, -5.0],
+            [4.0, 0.0, -5.0],
+            [1.0, 0.0, 0.0, 1.0],
+            8.0,
+        )],
+        &mut r,
+    );
+    let red = |p: [u8; 3]| p[0] > 200 && p[1] < 60 && p[2] < 60;
+    assert!(
+        red(pixel(&img, W / 2, H / 2)),
+        "{:?}",
+        pixel(&img, W / 2, H / 2)
+    );
+    assert!(red(pixel(&img, 80, H / 2)));
+    // Its thickness: a few pixels either way of the middle row, not more.
+    assert!(red(pixel(&img, W / 2, H / 2 - 2)));
+    assert!(!red(pixel(&img, W / 2, H / 2 - 12)));
+    // Elsewhere nothing changed.
+    assert_eq!(pixel(&img, W / 2, 10), pixel(&plain, W / 2, 10));
+    // Half-transparent colour blends with what is underneath.
+    let faint = with(
+        vec![line(
+            [-4.0, 0.0, -5.0],
+            [4.0, 0.0, -5.0],
+            [1.0, 0.0, 0.0, 0.5],
+            8.0,
+        )],
+        &mut r,
+    );
+    let (p, q) = (pixel(&faint, 80, H / 2), pixel(&plain, 80, H / 2));
+    assert!(p[0] > q[0] && p[0] < 255 && !red(p), "{p:?} vs {q:?}");
+    // A line with an end behind the camera is simply skipped.
+    let skipped = with(
+        vec![line(
+            [0.0, 0.0, 0.0],
+            [0.0, 0.0, 50.0],
+            [1.0, 0.0, 0.0, 1.0],
+            8.0,
+        )],
+        &mut r,
+    );
+    assert_eq!(skipped, plain);
+}

@@ -1,0 +1,1001 @@
+//! Moving, rotating and scaling objects or selected mesh parts with a gizmo.
+//!
+//! A drag is a *session*. When the mouse goes down on a handle, the session
+//! remembers how everything looked. As the mouse moves, each update works out
+//! the total change since the start and applies it to those remembered
+//! originals, so the scene follows the mouse live and nothing drifts however
+//! many updates arrive. Only when the mouse is released does the change go
+//! into the undo history, as one step. Cancelling puts everything back.
+//!
+//! Changes are made about the *pivot*: the average position of what is being
+//! transformed. Handles line up with the world axes.
+
+use crate::gizmo::{angle_about, axis_param, plane_offset, Axis, GizmoKind, Handle};
+use crate::history::{Command, History};
+use crate::math::{Mat4, Transform, Vec3};
+use crate::mesh::Mesh;
+use crate::picking::{PickMode, Ray};
+use crate::scene::{NodeId, Scene, SceneError};
+use crate::selection::ElementKind;
+use std::collections::BTreeSet;
+
+/// What a transform acts on.
+#[derive(Clone, Debug, PartialEq)]
+pub enum TransformTarget {
+    /// Whole objects.
+    Objects(Vec<NodeId>),
+    /// Points of meshes (selected points, plus the ends of selected edges and
+    /// the corners of selected faces), listed per object.
+    Elements(Vec<(NodeId, Vec<u32>)>),
+}
+
+/// Work out what the current selection would transform in the given mode,
+/// and the pivot to transform about. `None` if nothing suitable is selected.
+pub fn transform_target(scene: &Scene, mode: PickMode) -> Option<(TransformTarget, Vec3)> {
+    if mode == PickMode::Object {
+        let selected: Vec<NodeId> = scene.selected_nodes().map(|n| n.id).collect();
+        // If an object and one of its ancestors are both selected, moving the
+        // ancestor already carries the object along; leave it out.
+        let has_selected_ancestor = |id: NodeId| {
+            let mut cur = scene.get(id).and_then(|n| n.parent);
+            while let Some(p) = cur {
+                if selected.contains(&p) {
+                    return true;
+                }
+                cur = scene.get(p).and_then(|n| n.parent);
+            }
+            false
+        };
+        let nodes: Vec<NodeId> = selected
+            .iter()
+            .copied()
+            .filter(|&id| !has_selected_ancestor(id))
+            .collect();
+        if nodes.is_empty() {
+            return None;
+        }
+        let mut sum = Vec3::ZERO;
+        for &id in &nodes {
+            let m = scene.world_matrix(id).ok()?;
+            sum = sum + Vec3::new(m.m[12], m.m[13], m.m[14]);
+        }
+        return Some((
+            TransformTarget::Objects(nodes.clone()),
+            sum * (1.0 / nodes.len() as f32),
+        ));
+    }
+
+    let mut per_node: Vec<(NodeId, Vec<u32>)> = Vec::new();
+    let mut sum = Vec3::ZERO;
+    let mut count = 0usize;
+    let node_ids: BTreeSet<NodeId> = scene.selection().elements().map(|e| e.node).collect();
+    for id in node_ids {
+        let (Some(node), Ok(world)) = (scene.get(id), scene.world_matrix(id)) else {
+            continue;
+        };
+        let Some(mesh) = &node.mesh else { continue };
+        let mut verts = BTreeSet::new();
+        for e in scene.selection().elements().filter(|e| e.node == id) {
+            match e.kind {
+                ElementKind::Vertex(v) => {
+                    verts.insert(v);
+                }
+                ElementKind::Edge(a, b) => {
+                    verts.insert(a);
+                    verts.insert(b);
+                }
+                ElementKind::Face(f) => {
+                    if let Some(c) = mesh.faces.get(f as usize) {
+                        verts.extend(c.iter().copied());
+                    }
+                }
+            }
+        }
+        verts.retain(|&v| (v as usize) < mesh.positions.len());
+        if verts.is_empty() {
+            continue;
+        }
+        for &v in &verts {
+            sum = sum + world.transform_point(mesh.positions[v as usize]);
+            count += 1;
+        }
+        per_node.push((id, verts.into_iter().collect()));
+    }
+    if count == 0 {
+        return None;
+    }
+    Some((
+        TransformTarget::Elements(per_node),
+        sum * (1.0 / count as f32),
+    ))
+}
+
+/// The change a drag has made so far, measured from where it started.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Delta {
+    Translate(Vec3),
+    Rotate(Axis, f32),
+    ScaleAxis(Axis, f32),
+    ScaleUniform(f32),
+}
+
+/// Snap sizes used when snapping is on.
+pub const SNAP_MOVE: f32 = 0.25;
+pub const SNAP_ROTATE_DEGREES: f32 = 15.0;
+pub const SNAP_SCALE: f32 = 0.1;
+
+/// How the middle scale handle turns mouse distance into a stretch factor.
+/// The handle sits right on the pivot, so the mouse starts almost on top of
+/// it; a plain ratio of distances would jump wildly. Adding this much (in
+/// screen units, where the full height is 2) to both distances keeps the
+/// start at exactly 1 and the growth smooth: dragging a fifth of the screen
+/// height away roughly doubles the size.
+pub const UNIFORM_SCALE_SOFTNESS: f32 = 0.2;
+
+fn snap_to(value: f32, step: f32) -> f32 {
+    (value / step).round() * step
+}
+
+/// The world-space matrix that applies `delta` about `pivot`.
+pub fn delta_matrix(pivot: Vec3, delta: &Delta) -> Mat4 {
+    let about_pivot = |core: Mat4| {
+        Transform::from_translation(pivot)
+            .to_matrix()
+            .mul(&core)
+            .mul(&Transform::from_translation(pivot * -1.0).to_matrix())
+    };
+    match *delta {
+        Delta::Translate(v) => Transform::from_translation(v).to_matrix(),
+        Delta::Rotate(axis, angle) => about_pivot(
+            Transform {
+                rotation: crate::math::Quat::from_axis_angle(axis.direction(), angle),
+                ..Transform::IDENTITY
+            }
+            .to_matrix(),
+        ),
+        Delta::ScaleAxis(axis, f) => {
+            let d = axis.direction();
+            let scale = Vec3::ONE + d * (f - 1.0);
+            about_pivot(
+                Transform {
+                    scale,
+                    ..Transform::IDENTITY
+                }
+                .to_matrix(),
+            )
+        }
+        Delta::ScaleUniform(f) => about_pivot(
+            Transform {
+                scale: Vec3::ONE * f,
+                ..Transform::IDENTITY
+            }
+            .to_matrix(),
+        ),
+    }
+}
+
+enum Saved {
+    Object {
+        id: NodeId,
+        transform: Transform,
+        world: Mat4,
+        parent_world_inverse: Mat4,
+    },
+    Mesh {
+        id: NodeId,
+        mesh: Mesh,
+        world: Mat4,
+        world_inverse: Mat4,
+        points: Vec<u32>,
+    },
+}
+
+/// A drag in progress. See the module notes.
+pub struct TransformSession {
+    kind: GizmoKind,
+    handle: Handle,
+    pivot: Vec3,
+    /// Where the mouse was at the start, in whichever form this kind of drag
+    /// measures: distance along the axis, an arrow in the rotation plane, or
+    /// distance from the pivot on screen.
+    start_param: f32,
+    start_arrow: Vec3,
+    pivot_screen: (f32, f32),
+    saved: Vec<Saved>,
+}
+
+impl TransformSession {
+    /// Start a drag on `handle`. The ray and `ndc` are where the mouse is now.
+    /// Returns `None` if the target cannot be edited, the handle does not
+    /// belong to this kind of gizmo, or the mouse position cannot be measured
+    /// (for example a ray running exactly along the axis).
+    #[allow(clippy::too_many_arguments)]
+    pub fn begin(
+        scene: &Scene,
+        target: &TransformTarget,
+        kind: GizmoKind,
+        handle: Handle,
+        pivot: Vec3,
+        view_proj: &Mat4,
+        ray: &Ray,
+        ndc: (f32, f32),
+    ) -> Option<TransformSession> {
+        let pivot_ndc = view_proj.project_point(pivot)?;
+        let mut session = TransformSession {
+            kind,
+            handle,
+            pivot,
+            start_param: 0.0,
+            start_arrow: Vec3::ZERO,
+            pivot_screen: (pivot_ndc.x, pivot_ndc.y),
+            saved: Vec::new(),
+        };
+        match (kind, handle) {
+            (GizmoKind::Move, Handle::Axis(a)) => {
+                session.start_param = axis_param(pivot, a.direction(), ray)?;
+            }
+            (GizmoKind::Scale, Handle::Axis(a)) => {
+                let t = axis_param(pivot, a.direction(), ray)?;
+                if t.abs() < 1e-4 {
+                    return None;
+                }
+                session.start_param = t;
+            }
+            (GizmoKind::Scale, Handle::Uniform) => {
+                session.start_param = (ndc.0 - pivot_ndc.x).hypot(ndc.1 - pivot_ndc.y);
+            }
+            (GizmoKind::Rotate, Handle::Axis(a)) => {
+                let arrow = plane_offset(pivot, a.direction(), ray)?;
+                if arrow.length() < 1e-6 {
+                    return None;
+                }
+                session.start_arrow = arrow;
+            }
+            _ => return None,
+        }
+
+        match target {
+            TransformTarget::Objects(ids) => {
+                for &id in ids {
+                    let node = scene.get(id)?;
+                    let world = scene.world_matrix(id).ok()?;
+                    let parent_world_inverse = match node.parent {
+                        Some(p) => scene.world_matrix(p).ok()?.inverse()?,
+                        None => Mat4::IDENTITY,
+                    };
+                    session.saved.push(Saved::Object {
+                        id,
+                        transform: node.transform,
+                        world,
+                        parent_world_inverse,
+                    });
+                }
+            }
+            TransformTarget::Elements(list) => {
+                for (id, points) in list {
+                    let node = scene.get(*id)?;
+                    let mesh = node.mesh.clone()?;
+                    let world = scene.world_matrix(*id).ok()?;
+                    session.saved.push(Saved::Mesh {
+                        id: *id,
+                        mesh,
+                        world_inverse: world.inverse()?,
+                        world,
+                        points: points.clone(),
+                    });
+                }
+            }
+        }
+        if session.saved.is_empty() {
+            return None;
+        }
+        Some(session)
+    }
+
+    /// The total change implied by the mouse being where it is now.
+    pub fn delta(&self, ray: &Ray, ndc: (f32, f32), snap: bool) -> Option<Delta> {
+        match (self.kind, self.handle) {
+            (GizmoKind::Move, Handle::Axis(a)) => {
+                let mut d = axis_param(self.pivot, a.direction(), ray)? - self.start_param;
+                if snap {
+                    d = snap_to(d, SNAP_MOVE);
+                }
+                Some(Delta::Translate(a.direction() * d))
+            }
+            (GizmoKind::Rotate, Handle::Axis(a)) => {
+                let arrow = plane_offset(self.pivot, a.direction(), ray)?;
+                if arrow.length() < 1e-6 {
+                    return None;
+                }
+                let mut angle = angle_about(a.direction(), self.start_arrow, arrow);
+                if snap {
+                    angle = snap_to(angle, SNAP_ROTATE_DEGREES.to_radians());
+                }
+                Some(Delta::Rotate(a, angle))
+            }
+            (GizmoKind::Scale, Handle::Axis(a)) => {
+                let t = axis_param(self.pivot, a.direction(), ray)?;
+                let mut f = t / self.start_param;
+                if snap {
+                    f = snap_to(f, SNAP_SCALE);
+                }
+                Some(Delta::ScaleAxis(a, keep_away_from_zero(f)))
+            }
+            (GizmoKind::Scale, Handle::Uniform) => {
+                let d = (ndc.0 - self.pivot_screen.0).hypot(ndc.1 - self.pivot_screen.1);
+                let mut f =
+                    (d + UNIFORM_SCALE_SOFTNESS) / (self.start_param + UNIFORM_SCALE_SOFTNESS);
+                if snap {
+                    f = snap_to(f, SNAP_SCALE);
+                }
+                Some(Delta::ScaleUniform(keep_away_from_zero(f)))
+            }
+            _ => None,
+        }
+    }
+
+    /// Apply the drag to the scene as it stands for the current mouse
+    /// position (not recorded in the history yet).
+    pub fn update(&self, scene: &mut Scene, ray: &Ray, ndc: (f32, f32), snap: bool) {
+        if let Some(delta) = self.delta(ray, ndc, snap) {
+            self.apply(scene, &delta);
+        }
+    }
+
+    /// Put the scene in the state `delta` describes.
+    pub fn apply(&self, scene: &mut Scene, delta: &Delta) {
+        let d = delta_matrix(self.pivot, delta);
+        for saved in &self.saved {
+            match saved {
+                Saved::Object {
+                    id,
+                    transform,
+                    world,
+                    parent_world_inverse,
+                } => {
+                    let new = match delta {
+                        // A plain move keeps rotation and scale exactly as
+                        // they were.
+                        Delta::Translate(v) => Transform {
+                            translation: transform.translation
+                                + parent_world_inverse.transform_vector(*v),
+                            ..*transform
+                        },
+                        _ => Transform::from_matrix(&parent_world_inverse.mul(&d.mul(world))),
+                    };
+                    if let Ok(node) = scene.get_mut(*id) {
+                        node.transform = new;
+                    }
+                }
+                Saved::Mesh {
+                    id,
+                    mesh,
+                    world,
+                    world_inverse,
+                    points,
+                } => {
+                    let mut edited = mesh.clone();
+                    for &v in points {
+                        let world_pos = world.transform_point(mesh.positions[v as usize]);
+                        edited.positions[v as usize] =
+                            world_inverse.transform_point(d.transform_point(world_pos));
+                    }
+                    if let Ok(node) = scene.get_mut(*id) {
+                        node.mesh = Some(edited);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Put everything back as it was before the drag.
+    pub fn cancel(self, scene: &mut Scene) {
+        self.restore(scene);
+    }
+
+    fn restore(&self, scene: &mut Scene) {
+        for saved in &self.saved {
+            match saved {
+                Saved::Object { id, transform, .. } => {
+                    if let Ok(node) = scene.get_mut(*id) {
+                        node.transform = *transform;
+                    }
+                }
+                Saved::Mesh { id, mesh, .. } => {
+                    if let Ok(node) = scene.get_mut(*id) {
+                        node.mesh = Some(mesh.clone());
+                    }
+                }
+            }
+        }
+    }
+
+    /// End the drag and record the result as one undo step. Returns `false`
+    /// (and records nothing) if nothing actually changed.
+    pub fn finish(self, scene: &mut Scene, history: &mut History) -> Result<bool, SceneError> {
+        let mut commands = Vec::new();
+        for saved in &self.saved {
+            match saved {
+                Saved::Object { id, transform, .. } => {
+                    let after = scene.get(*id).ok_or(SceneError::NoSuchNode(*id))?.transform;
+                    if after != *transform {
+                        commands.push(Command::SetTransform {
+                            id: *id,
+                            before: *transform,
+                            after,
+                        });
+                    }
+                }
+                Saved::Mesh { id, mesh, .. } => {
+                    let after = scene
+                        .get(*id)
+                        .and_then(|n| n.mesh.clone())
+                        .ok_or(SceneError::NoMesh(*id))?;
+                    if after != *mesh {
+                        commands.push(Command::SetMesh {
+                            id: *id,
+                            before: mesh.clone(),
+                            after,
+                        });
+                    }
+                }
+            }
+        }
+        // Return to the starting state so the history can apply the change
+        // itself, which is what lets undo and redo agree with it.
+        self.restore(scene);
+        if commands.is_empty() {
+            return Ok(false);
+        }
+        history.execute(scene, Command::Group(commands))?;
+        Ok(true)
+    }
+}
+
+/// A scale of exactly zero would flatten an object for good; stay just clear
+/// of it, on whichever side the mouse is.
+fn keep_away_from_zero(f: f32) -> f32 {
+    if f.abs() < 1e-3 {
+        if f < 0.0 {
+            -1e-3
+        } else {
+            1e-3
+        }
+    } else {
+        f
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::math::Quat;
+    use crate::primitives::cuboid;
+    use crate::scene::Node;
+    use crate::selection::{Element, SelectOp};
+
+    fn view_proj() -> Mat4 {
+        // A little above the ground plane, as a real camera would be: a
+        // camera exactly level with a rotation plane cannot drag its ring.
+        Mat4::perspective(0.8, 1.0, 0.1, 100.0).mul(&Mat4::look_at(
+            Vec3::new(0.0, 3.0, 8.0),
+            Vec3::ZERO,
+            Vec3::new(0.0, 1.0, 0.0),
+        ))
+    }
+
+    /// The mouse ray and screen spot for pointing at a world position.
+    fn mouse_at(p: Vec3) -> (Ray, (f32, f32)) {
+        let vp = view_proj();
+        let n = vp.project_point(p).unwrap();
+        (Ray::from_screen(&vp, n.x, n.y).unwrap(), (n.x, n.y))
+    }
+
+    fn add(
+        scene: &mut Scene,
+        history: &mut History,
+        parent: Option<NodeId>,
+        transform: Transform,
+    ) -> NodeId {
+        let id = scene.allocate_id();
+        history
+            .execute(
+                scene,
+                Command::AddNode(Node {
+                    id,
+                    name: "n".into(),
+                    parent,
+                    transform,
+                    mesh: Some(cuboid(Vec3::new(2.0, 2.0, 2.0))),
+                }),
+            )
+            .unwrap();
+        id
+    }
+
+    fn at(x: f32, y: f32, z: f32) -> Transform {
+        Transform::from_translation(Vec3::new(x, y, z))
+    }
+
+    fn select_nodes(scene: &mut Scene, history: &mut History, ids: &[NodeId]) {
+        let mut s = scene.selection().cleared();
+        for &id in ids {
+            s = s.with_node(id, SelectOp::Add);
+        }
+        history.select(scene, s).unwrap();
+    }
+
+    fn world_pos(scene: &Scene, id: NodeId) -> Vec3 {
+        let m = scene.world_matrix(id).unwrap();
+        Vec3::new(m.m[12], m.m[13], m.m[14])
+    }
+
+    fn start(
+        scene: &Scene,
+        kind: GizmoKind,
+        handle: Handle,
+        grab: Vec3,
+    ) -> (TransformSession, Vec3) {
+        let (target, pivot) = transform_target(scene, PickMode::Object).unwrap();
+        let (ray, ndc) = mouse_at(grab);
+        let s =
+            TransformSession::begin(scene, &target, kind, handle, pivot, &view_proj(), &ray, ndc)
+                .unwrap();
+        (s, pivot)
+    }
+
+    #[test]
+    fn moving_an_object_along_an_axis_follows_the_mouse_exactly() {
+        let (mut scene, mut history) = (Scene::new(), History::new());
+        let id = add(&mut scene, &mut history, None, at(1.0, 2.0, 3.0));
+        select_nodes(&mut scene, &mut history, &[id]);
+        let (session, _) = start(
+            &scene,
+            GizmoKind::Move,
+            Handle::Axis(Axis::X),
+            Vec3::new(2.0, 2.0, 3.0),
+        );
+        // Drag the mouse from the arrow at x = 2 to where x = 5 would be.
+        let (ray, ndc) = mouse_at(Vec3::new(5.0, 2.0, 3.0));
+        session.update(&mut scene, &ray, ndc, false);
+        assert!(world_pos(&scene, id).approx_eq(Vec3::new(4.0, 2.0, 3.0), 1e-3));
+        // Not in the history yet; finishing records one step.
+        assert!(session.finish(&mut scene, &mut history).unwrap());
+        // finish() puts the original back and then runs the command, so the
+        // result is the final state.
+        assert!(world_pos(&scene, id).approx_eq(Vec3::new(4.0, 2.0, 3.0), 1e-3));
+        history.undo(&mut scene).unwrap();
+        assert!(world_pos(&scene, id).approx_eq(Vec3::new(1.0, 2.0, 3.0), 1e-5));
+        history.redo(&mut scene).unwrap();
+        assert!(world_pos(&scene, id).approx_eq(Vec3::new(4.0, 2.0, 3.0), 1e-3));
+    }
+
+    #[test]
+    fn rotating_two_objects_about_their_middle() {
+        let (mut scene, mut history) = (Scene::new(), History::new());
+        let a = add(&mut scene, &mut history, None, at(1.0, 0.0, 0.0));
+        let b = add(&mut scene, &mut history, None, at(-1.0, 0.0, 0.0));
+        select_nodes(&mut scene, &mut history, &[a, b]);
+        let (session, pivot) = start(
+            &scene,
+            GizmoKind::Rotate,
+            Handle::Axis(Axis::Y),
+            Vec3::new(1.0, 0.0, 0.0),
+        );
+        assert!(pivot.approx_eq(Vec3::ZERO, 1e-6));
+        // From the +x side to the -z side: a quarter turn about +y.
+        let (ray, ndc) = mouse_at(Vec3::new(0.0, 0.0, -1.0));
+        // The mouse ray hits the rotation plane (y = 0) somewhere on the line of sight.
+        let delta = session.delta(&ray, ndc, false).unwrap();
+        let Delta::Rotate(Axis::Y, angle) = delta else {
+            panic!("{delta:?}")
+        };
+        session.apply(
+            &mut scene,
+            &Delta::Rotate(Axis::Y, std::f32::consts::FRAC_PI_2),
+        );
+        let _ = angle;
+        assert!(world_pos(&scene, a).approx_eq(Vec3::new(0.0, 0.0, -1.0), 1e-4));
+        assert!(world_pos(&scene, b).approx_eq(Vec3::new(0.0, 0.0, 1.0), 1e-4));
+        // Each cube also turned by a quarter about y.
+        let turned = scene
+            .get(a)
+            .unwrap()
+            .transform
+            .rotation
+            .rotate(Vec3::new(1.0, 0.0, 0.0));
+        assert!(turned.approx_eq(Vec3::new(0.0, 0.0, -1.0), 1e-4));
+    }
+
+    #[test]
+    fn the_rotation_angle_comes_from_the_mouse() {
+        let (mut scene, mut history) = (Scene::new(), History::new());
+        let id = add(&mut scene, &mut history, None, at(0.0, 0.0, 0.0));
+        select_nodes(&mut scene, &mut history, &[id]);
+        let (session, _) = start(
+            &scene,
+            GizmoKind::Rotate,
+            Handle::Axis(Axis::Z),
+            Vec3::new(1.0, 0.0, 0.0),
+        );
+        // Looking down -z, from +x to +y is a counter-clockwise quarter turn
+        // about +z.
+        let (ray, ndc) = mouse_at(Vec3::new(0.0, 1.0, 0.0));
+        let Delta::Rotate(Axis::Z, angle) = session.delta(&ray, ndc, false).unwrap() else {
+            panic!()
+        };
+        assert!(
+            (angle - std::f32::consts::FRAC_PI_2).abs() < 1e-3,
+            "{angle}"
+        );
+    }
+
+    #[test]
+    fn uniform_scale_spreads_objects_from_the_middle() {
+        let (mut scene, mut history) = (Scene::new(), History::new());
+        let a = add(&mut scene, &mut history, None, at(1.0, 0.0, 0.0));
+        let b = add(&mut scene, &mut history, None, at(-1.0, 0.0, 0.0));
+        select_nodes(&mut scene, &mut history, &[a, b]);
+        let (target, pivot) = transform_target(&scene, PickMode::Object).unwrap();
+        // Grab a little above the pivot on screen, then drag further out.
+        let p = view_proj().project_point(pivot).unwrap();
+        let ray = mouse_at(pivot).0;
+        let session = TransformSession::begin(
+            &scene,
+            &target,
+            GizmoKind::Scale,
+            Handle::Uniform,
+            pivot,
+            &view_proj(),
+            &ray,
+            (p.x, p.y + 0.1),
+        )
+        .unwrap();
+        let Delta::ScaleUniform(f) = session.delta(&ray, (p.x, p.y + 0.2), false).unwrap() else {
+            panic!()
+        };
+        let expected = (0.2 + UNIFORM_SCALE_SOFTNESS) / (0.1 + UNIFORM_SCALE_SOFTNESS);
+        assert!((f - expected).abs() < 1e-3, "{f} vs {expected}");
+        // Starting right on the pivot and not moving is exactly no change.
+        let at_start = session.delta(&ray, (p.x, p.y + 0.1), false).unwrap();
+        assert_eq!(at_start, Delta::ScaleUniform(1.0));
+        session.apply(&mut scene, &Delta::ScaleUniform(2.0));
+        assert!(world_pos(&scene, a).approx_eq(Vec3::new(2.0, 0.0, 0.0), 1e-4));
+        assert!(world_pos(&scene, b).approx_eq(Vec3::new(-2.0, 0.0, 0.0), 1e-4));
+        assert!(scene
+            .get(a)
+            .unwrap()
+            .transform
+            .scale
+            .approx_eq(Vec3::ONE * 2.0, 1e-4));
+    }
+
+    #[test]
+    fn axis_scale_stretches_one_direction_only() {
+        let (mut scene, mut history) = (Scene::new(), History::new());
+        let id = add(&mut scene, &mut history, None, at(0.0, 0.0, 0.0));
+        select_nodes(&mut scene, &mut history, &[id]);
+        let (session, _) = start(
+            &scene,
+            GizmoKind::Scale,
+            Handle::Axis(Axis::X),
+            Vec3::new(1.0, 0.0, 0.0),
+        );
+        let (ray, ndc) = mouse_at(Vec3::new(3.0, 0.0, 0.0));
+        let Delta::ScaleAxis(Axis::X, f) = session.delta(&ray, ndc, false).unwrap() else {
+            panic!()
+        };
+        assert!((f - 3.0).abs() < 1e-3);
+        session.apply(&mut scene, &Delta::ScaleAxis(Axis::X, f));
+        assert!(scene
+            .get(id)
+            .unwrap()
+            .transform
+            .scale
+            .approx_eq(Vec3::new(3.0, 1.0, 1.0), 1e-3));
+    }
+
+    #[test]
+    fn a_child_of_a_turned_parent_still_moves_along_the_world_axis() {
+        let (mut scene, mut history) = (Scene::new(), History::new());
+        let parent = add(
+            &mut scene,
+            &mut history,
+            None,
+            Transform {
+                translation: Vec3::new(5.0, 0.0, 0.0),
+                rotation: Quat::from_axis_angle(
+                    Vec3::new(0.0, 1.0, 0.0),
+                    std::f32::consts::FRAC_PI_2,
+                ),
+                scale: Vec3::new(2.0, 2.0, 2.0),
+            },
+        );
+        let child = add(&mut scene, &mut history, Some(parent), at(1.0, 0.0, 0.0));
+        select_nodes(&mut scene, &mut history, &[child]);
+        let before = world_pos(&scene, child);
+        let (session, _) = start(&scene, GizmoKind::Move, Handle::Axis(Axis::X), before);
+        session.apply(&mut scene, &Delta::Translate(Vec3::new(1.5, 0.0, 0.0)));
+        assert!(world_pos(&scene, child).approx_eq(before + Vec3::new(1.5, 0.0, 0.0), 1e-4));
+        // Rotating it about its own centre keeps it in place.
+        let (session, _) = start(
+            &scene,
+            GizmoKind::Rotate,
+            Handle::Axis(Axis::Y),
+            world_pos(&scene, child) + Vec3::new(1.0, 0.0, 0.0),
+        );
+        let here = world_pos(&scene, child);
+        session.apply(&mut scene, &Delta::Rotate(Axis::Y, 0.7));
+        assert!(world_pos(&scene, child).approx_eq(here, 1e-3));
+    }
+
+    #[test]
+    fn a_selected_parent_carries_its_selected_child() {
+        let (mut scene, mut history) = (Scene::new(), History::new());
+        let parent = add(&mut scene, &mut history, None, at(0.0, 0.0, 0.0));
+        let child = add(&mut scene, &mut history, Some(parent), at(1.0, 0.0, 0.0));
+        select_nodes(&mut scene, &mut history, &[parent, child]);
+        let (target, _) = transform_target(&scene, PickMode::Object).unwrap();
+        assert_eq!(target, TransformTarget::Objects(vec![parent]));
+        let (session, _) = start(&scene, GizmoKind::Move, Handle::Axis(Axis::Y), Vec3::ZERO);
+        session.apply(&mut scene, &Delta::Translate(Vec3::new(0.0, 2.0, 0.0)));
+        // The child moved once, with its parent, not twice.
+        assert!(world_pos(&scene, child).approx_eq(Vec3::new(1.0, 2.0, 0.0), 1e-4));
+        assert_eq!(scene.get(child).unwrap().transform, at(1.0, 0.0, 0.0));
+    }
+
+    #[test]
+    fn snapping() {
+        let (mut scene, mut history) = (Scene::new(), History::new());
+        let id = add(&mut scene, &mut history, None, at(0.0, 0.0, 0.0));
+        select_nodes(&mut scene, &mut history, &[id]);
+        let (session, _) = start(&scene, GizmoKind::Move, Handle::Axis(Axis::X), Vec3::ZERO);
+        let (ray, ndc) = mouse_at(Vec3::new(1.13, 0.0, 0.0));
+        let Delta::Translate(v) = session.delta(&ray, ndc, true).unwrap() else {
+            panic!()
+        };
+        assert!(
+            (v.x - 1.25).abs() < 1e-4 || (v.x - 1.0).abs() < 1e-4,
+            "{v:?}"
+        );
+        let Delta::Translate(free) = session.delta(&ray, ndc, false).unwrap() else {
+            panic!()
+        };
+        assert!((free.x - 1.13).abs() < 1e-3);
+        assert!(
+            (snap_to(0.4, SNAP_ROTATE_DEGREES.to_radians()) - 15f32.to_radians() * 2.0).abs()
+                < 1e-5
+        );
+        assert!((snap_to(1.93, SNAP_SCALE) - 1.9).abs() < 1e-5);
+    }
+
+    #[test]
+    fn cancelling_restores_everything() {
+        let (mut scene, mut history) = (Scene::new(), History::new());
+        let id = add(&mut scene, &mut history, None, at(1.0, 0.0, 0.0));
+        select_nodes(&mut scene, &mut history, &[id]);
+        let before = scene.get(id).unwrap().transform;
+        let (session, _) = start(
+            &scene,
+            GizmoKind::Move,
+            Handle::Axis(Axis::X),
+            Vec3::new(1.0, 0.0, 0.0),
+        );
+        session.apply(&mut scene, &Delta::Translate(Vec3::new(9.0, 0.0, 0.0)));
+        session.cancel(&mut scene);
+        assert_eq!(scene.get(id).unwrap().transform, before);
+    }
+
+    #[test]
+    fn a_drag_that_changes_nothing_records_nothing() {
+        let (mut scene, mut history) = (Scene::new(), History::new());
+        let id = add(&mut scene, &mut history, None, at(1.0, 0.0, 0.0));
+        select_nodes(&mut scene, &mut history, &[id]);
+        let (session, _) = start(
+            &scene,
+            GizmoKind::Move,
+            Handle::Axis(Axis::X),
+            Vec3::new(1.0, 0.0, 0.0),
+        );
+        assert!(!session.finish(&mut scene, &mut history).unwrap());
+        // Undo goes straight back past the selection to the AddNode.
+        history.undo(&mut scene).unwrap(); // selection
+        history.undo(&mut scene).unwrap(); // add
+        assert!(!history.can_undo());
+    }
+
+    #[test]
+    fn moving_selected_points_changes_only_those_points() {
+        let (mut scene, mut history) = (Scene::new(), History::new());
+        let id = add(&mut scene, &mut history, None, at(0.0, 0.0, 0.0));
+        // Select the top face (face 5: points 3, 7, 6, 2 all at y = +1).
+        let after = scene.selection().with_node(id, SelectOp::Add).with_element(
+            Element {
+                node: id,
+                kind: ElementKind::Face(5),
+            },
+            SelectOp::Add,
+        );
+        history.select(&mut scene, after).unwrap();
+        let original = scene.get(id).unwrap().mesh.clone().unwrap();
+
+        let (target, pivot) = transform_target(&scene, PickMode::Face).unwrap();
+        assert_eq!(
+            target,
+            TransformTarget::Elements(vec![(id, vec![2, 3, 6, 7])])
+        );
+        assert!(pivot.approx_eq(Vec3::new(0.0, 1.0, 0.0), 1e-6));
+
+        let (ray, ndc) = mouse_at(Vec3::new(0.0, 1.5, 0.0));
+        let session = TransformSession::begin(
+            &scene,
+            &target,
+            GizmoKind::Move,
+            Handle::Axis(Axis::Y),
+            pivot,
+            &view_proj(),
+            &ray,
+            ndc,
+        )
+        .unwrap();
+        session.apply(&mut scene, &Delta::Translate(Vec3::new(0.0, 0.5, 0.0)));
+        let moved = scene.get(id).unwrap().mesh.clone().unwrap();
+        for (i, (a, b)) in original.positions.iter().zip(&moved.positions).enumerate() {
+            let expected = if [2, 3, 6, 7].contains(&i) { 0.5 } else { 0.0 };
+            assert!((b.y - a.y - expected).abs() < 1e-5, "point {i}");
+            assert!((b.x - a.x).abs() < 1e-6 && (b.z - a.z).abs() < 1e-6);
+        }
+        assert_eq!(moved.faces, original.faces);
+        assert!(session.finish(&mut scene, &mut history).unwrap());
+        history.undo(&mut scene).unwrap();
+        assert_eq!(scene.get(id).unwrap().mesh.as_ref().unwrap(), &original);
+        history.redo(&mut scene).unwrap();
+        assert_eq!(scene.get(id).unwrap().mesh.as_ref().unwrap(), &moved);
+    }
+
+    #[test]
+    fn scaling_points_in_a_turned_object_works_in_world_space() {
+        let (mut scene, mut history) = (Scene::new(), History::new());
+        let id = add(
+            &mut scene,
+            &mut history,
+            None,
+            Transform {
+                translation: Vec3::new(0.0, 0.0, 0.0),
+                rotation: Quat::from_axis_angle(
+                    Vec3::new(0.0, 1.0, 0.0),
+                    std::f32::consts::FRAC_PI_2,
+                ),
+                scale: Vec3::ONE,
+            },
+        );
+        // All eight points selected; scale uniformly by two about their middle.
+        let mut s = scene.selection().with_node(id, SelectOp::Add);
+        for v in 0..8 {
+            s = s.with_element(
+                Element {
+                    node: id,
+                    kind: ElementKind::Vertex(v),
+                },
+                SelectOp::Add,
+            );
+        }
+        history.select(&mut scene, s).unwrap();
+        let (target, pivot) = transform_target(&scene, PickMode::Vertex).unwrap();
+        let (ray, ndc) = mouse_at(Vec3::new(0.0, 1.0, 0.0));
+        let session = TransformSession::begin(
+            &scene,
+            &target,
+            GizmoKind::Scale,
+            Handle::Uniform,
+            pivot,
+            &view_proj(),
+            &ray,
+            ndc,
+        )
+        .unwrap();
+        session.apply(&mut scene, &Delta::ScaleUniform(2.0));
+        let mesh = scene.get(id).unwrap().mesh.clone().unwrap();
+        // A 2-unit cube scaled by two: every coordinate is plus or minus two.
+        for p in &mesh.positions {
+            assert!(
+                (p.x.abs() - 2.0).abs() < 1e-4
+                    && (p.y.abs() - 2.0).abs() < 1e-4
+                    && (p.z.abs() - 2.0).abs() < 1e-4
+            );
+        }
+        assert!((mesh.signed_volume() - 64.0).abs() < 1e-2);
+    }
+
+    #[test]
+    fn a_point_of_a_turned_object_moves_along_the_world_axis() {
+        let (mut scene, mut history) = (Scene::new(), History::new());
+        let id = add(
+            &mut scene,
+            &mut history,
+            None,
+            Transform {
+                translation: Vec3::new(3.0, 0.0, 0.0),
+                rotation: Quat::from_axis_angle(
+                    Vec3::new(0.0, 1.0, 0.0),
+                    std::f32::consts::FRAC_PI_2,
+                ),
+                scale: Vec3::ONE,
+            },
+        );
+        let s = scene.selection().with_node(id, SelectOp::Add).with_element(
+            Element {
+                node: id,
+                kind: ElementKind::Vertex(6),
+            },
+            SelectOp::Add,
+        );
+        history.select(&mut scene, s).unwrap();
+        let (target, pivot) = transform_target(&scene, PickMode::Vertex).unwrap();
+        // Local (1, 1, 1) sits at world (3 + 1, 1, -1) after the quarter turn.
+        assert!(
+            pivot.approx_eq(Vec3::new(4.0, 1.0, -1.0), 1e-5),
+            "{pivot:?}"
+        );
+        let (ray, ndc) = mouse_at(pivot + Vec3::new(0.5, 0.0, 0.0));
+        let session = TransformSession::begin(
+            &scene,
+            &target,
+            GizmoKind::Move,
+            Handle::Axis(Axis::X),
+            pivot,
+            &view_proj(),
+            &ray,
+            ndc,
+        )
+        .unwrap();
+        session.apply(&mut scene, &Delta::Translate(Vec3::new(1.0, 0.0, 0.0)));
+        let world = scene.world_matrix(id).unwrap();
+        let mesh = scene.get(id).unwrap().mesh.clone().unwrap();
+        let now = world.transform_point(mesh.positions[6]);
+        assert!(now.approx_eq(Vec3::new(5.0, 1.0, -1.0), 1e-4), "{now:?}");
+        // In the object's own terms the point slid along its local z.
+        assert!(
+            mesh.positions[6].approx_eq(Vec3::new(1.0, 1.0, 2.0), 1e-4),
+            "{:?}",
+            mesh.positions[6]
+        );
+    }
+
+    #[test]
+    fn nothing_selected_means_no_target() {
+        let (mut scene, mut history) = (Scene::new(), History::new());
+        add(&mut scene, &mut history, None, at(0.0, 0.0, 0.0));
+        assert!(transform_target(&scene, PickMode::Object).is_none());
+        assert!(transform_target(&scene, PickMode::Vertex).is_none());
+    }
+
+    #[test]
+    fn wrong_handle_for_the_tool_is_refused() {
+        let (mut scene, mut history) = (Scene::new(), History::new());
+        let id = add(&mut scene, &mut history, None, at(0.0, 0.0, 0.0));
+        select_nodes(&mut scene, &mut history, &[id]);
+        let (target, pivot) = transform_target(&scene, PickMode::Object).unwrap();
+        let (ray, ndc) = mouse_at(Vec3::new(1.0, 0.0, 0.0));
+        for kind in [GizmoKind::Move, GizmoKind::Rotate] {
+            assert!(TransformSession::begin(
+                &scene,
+                &target,
+                kind,
+                Handle::Uniform,
+                pivot,
+                &view_proj(),
+                &ray,
+                ndc
+            )
+            .is_none());
+        }
+    }
+
+    #[test]
+    fn scale_never_collapses_to_nothing() {
+        assert_eq!(keep_away_from_zero(0.0), 1e-3);
+        assert_eq!(keep_away_from_zero(-0.0001), -1e-3);
+        assert_eq!(keep_away_from_zero(2.0), 2.0);
+    }
+}

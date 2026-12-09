@@ -5,6 +5,7 @@
 pub mod bevel;
 pub mod boxselect;
 pub mod edit;
+pub mod gizmo;
 pub mod halfedge;
 pub mod history;
 pub mod math;
@@ -15,6 +16,7 @@ pub mod primitives;
 pub mod scene;
 pub mod selection;
 pub mod subdivide;
+pub mod transform_tool;
 
 pub use bevel::{bevel_edges, bevel_selected_edges, Bevel};
 pub use boxselect::{box_pick, box_select, BoxHit, ScreenRect, Visibility};
@@ -22,6 +24,7 @@ pub use edit::{
     extrude_faces, extrude_faces_along_normal, extrude_selected_faces, loop_cut,
     loop_cut_selected_edge, EditError, Extrusion, LoopCut,
 };
+pub use gizmo::{angle_about, axis_param, plane_offset, Axis, Gizmo, GizmoKind, GizmoLine, Handle};
 pub use halfedge::{FaceId, HalfEdgeError, HalfEdgeId, HalfEdgeMesh, VertexId};
 pub use history::{Command, History};
 pub use math::{Mat4, Quat, Transform, Vec3};
@@ -30,3 +33,7 @@ pub use picking::{pick, pick_mesh, pick_node, select_at, MeshHit, Pick, PickMode
 pub use scene::{Node, NodeId, Scene, SceneError};
 pub use selection::{Element, ElementKind, SelectOp, Selection};
 pub use subdivide::{subdivide, subdivide_node};
+pub use transform_tool::{
+    delta_matrix, transform_target, Delta, TransformSession, TransformTarget, SNAP_MOVE,
+    SNAP_ROTATE_DEGREES, SNAP_SCALE, UNIFORM_SCALE_SOFTNESS,
+};

@@ -121,6 +121,58 @@ impl Quat {
         }
     }
 
+    /// The rotation that turns the x, y and z axes into the three given
+    /// directions, which must be unit length, at right angles to each other,
+    /// and right-handed (x cross y is z).
+    pub fn from_axes(x: Vec3, y: Vec3, z: Vec3) -> Quat {
+        // The axes are the columns of a rotation matrix; read the quaternion
+        // back out of it, starting from whichever term is largest so the
+        // square root never gets close to zero.
+        let (m00, m11, m22) = (x.x, y.y, z.z);
+        let (m10, m01, m20, m02, m21, m12) = (x.y, y.x, x.z, z.x, y.z, z.y);
+        let trace = m00 + m11 + m22;
+        let q = if trace > 0.0 {
+            let s = (trace + 1.0).sqrt() * 2.0;
+            Quat {
+                w: s / 4.0,
+                x: (m21 - m12) / s,
+                y: (m02 - m20) / s,
+                z: (m10 - m01) / s,
+            }
+        } else if m00 > m11 && m00 > m22 {
+            let s = (1.0 + m00 - m11 - m22).sqrt() * 2.0;
+            Quat {
+                w: (m21 - m12) / s,
+                x: s / 4.0,
+                y: (m01 + m10) / s,
+                z: (m02 + m20) / s,
+            }
+        } else if m11 > m22 {
+            let s = (1.0 + m11 - m00 - m22).sqrt() * 2.0;
+            Quat {
+                w: (m02 - m20) / s,
+                x: (m01 + m10) / s,
+                y: s / 4.0,
+                z: (m12 + m21) / s,
+            }
+        } else {
+            let s = (1.0 + m22 - m00 - m11).sqrt() * 2.0;
+            Quat {
+                w: (m10 - m01) / s,
+                x: (m02 + m20) / s,
+                y: (m12 + m21) / s,
+                z: s / 4.0,
+            }
+        };
+        let len = (q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w).sqrt();
+        Quat {
+            x: q.x / len,
+            y: q.y / len,
+            z: q.z / len,
+            w: q.w / len,
+        }
+    }
+
     pub fn rotate(self, v: Vec3) -> Vec3 {
         let q = Vec3::new(self.x, self.y, self.z);
         let t = q.cross(v) * 2.0;
@@ -362,6 +414,26 @@ impl Transform {
         }
     }
 
+    /// Take a matrix apart into position, rotation and scale: the reverse of
+    /// [`Transform::to_matrix`]. Exact for matrices that were built that way.
+    /// A matrix that also shears (which a position, rotation and scale cannot
+    /// describe) is approximated: the rotation follows the first two axes and
+    /// the shear is dropped.
+    pub fn from_matrix(matrix: &Mat4) -> Transform {
+        let m = &matrix.m;
+        let c0 = Vec3::new(m[0], m[1], m[2]);
+        let c1 = Vec3::new(m[4], m[5], m[6]);
+        let c2 = Vec3::new(m[8], m[9], m[10]);
+        let x = c0.normalized();
+        let y = (c1 - x * x.dot(c1)).normalized();
+        let z = x.cross(y);
+        Transform {
+            translation: Vec3::new(m[12], m[13], m[14]),
+            rotation: Quat::from_axes(x, y, z),
+            scale: Vec3::new(c0.length(), y.dot(c1), z.dot(c2)),
+        }
+    }
+
     /// Scale first, then rotate, then translate (the usual convention).
     pub fn to_matrix(&self) -> Mat4 {
         let q = self.rotation;
@@ -404,6 +476,46 @@ impl Default for Transform {
 mod tests {
     use super::*;
     use std::f32::consts::FRAC_PI_2;
+
+    #[test]
+    fn a_matrix_built_from_a_transform_comes_apart_again() {
+        let cases = [
+            Transform::IDENTITY,
+            Transform {
+                translation: Vec3::new(1.0, -2.0, 3.0),
+                rotation: Quat::from_axis_angle(Vec3::new(1.0, 2.0, 3.0), 1.1),
+                scale: Vec3::new(2.0, 0.5, 3.0),
+            },
+            Transform {
+                translation: Vec3::ZERO,
+                rotation: Quat::from_axis_angle(Vec3::new(0.0, 1.0, 0.0), std::f32::consts::PI),
+                scale: Vec3::ONE,
+            },
+            Transform {
+                translation: Vec3::new(0.0, 5.0, 0.0),
+                rotation: Quat::from_axis_angle(Vec3::new(0.3, -1.0, 0.2), 2.9),
+                scale: Vec3::new(1.0, 1.0, -2.0),
+            },
+        ];
+        for t in cases {
+            let back = Transform::from_matrix(&t.to_matrix());
+            // Compare by what they do, since a rotation and its negation are
+            // the same turn.
+            for v in [Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.3, -0.7, 1.9)] {
+                let (a, b) = (
+                    t.to_matrix().transform_point(v),
+                    back.to_matrix().transform_point(v),
+                );
+                assert!(a.approx_eq(b, 1e-4), "{t:?}: {a:?} vs {b:?}");
+            }
+            assert!(
+                back.scale.approx_eq(t.scale, 1e-4),
+                "{:?} vs {:?}",
+                back.scale,
+                t.scale
+            );
+        }
+    }
 
     #[test]
     fn cross_of_x_and_y_is_z() {

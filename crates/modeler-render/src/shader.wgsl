@@ -249,3 +249,51 @@ fn fs_rect(in: RectOut) -> @location(0) vec4<f32> {
     }
     return vec4<f32>(1.0, 0.75, 0.3, 0.12);
 }
+
+// Lines drawn on top of everything, with their own colour and thickness:
+// used for the move, rotate and scale handles.
+struct OverlayOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) color: vec4<f32>,
+};
+
+@vertex
+fn vs_overlay(
+    @builtin(vertex_index) i: u32,
+    @location(0) a: vec3<f32>,
+    @location(1) b: vec3<f32>,
+    @location(2) color: vec4<f32>,
+    @location(3) width_px: f32,
+) -> OverlayOut {
+    var out: OverlayOut;
+    out.color = color;
+    let ca = camera.view_proj * vec4<f32>(a, 1.0);
+    let cb = camera.view_proj * vec4<f32>(b, 1.0);
+    if (ca.w <= 0.0 || cb.w <= 0.0) {
+        out.clip = vec4<f32>(2.0, 2.0, 2.0, 1.0);
+        return out;
+    }
+    let half_screen = camera.viewport.xy * 0.5;
+    let pa = ca.xy / ca.w * half_screen;
+    let pb = cb.xy / cb.w * half_screen;
+    let along = pb - pa;
+    var d = vec2<f32>(1.0, 0.0);
+    if (length(along) > 1e-4) {
+        d = normalize(along);
+    }
+    let side_dir = vec2<f32>(-d.y, d.x);
+    var ends = array<f32, 6>(0.0, 1.0, 1.0, 0.0, 1.0, 0.0);
+    var sides = array<f32, 6>(-1.0, -1.0, 1.0, -1.0, 1.0, 1.0);
+    let c = mix(ca, cb, ends[i]);
+    // Extend each end by half the width so short thick lines read as blobs.
+    let along_sign = select(-1.0, 1.0, ends[i] > 0.5);
+    let offset_px = side_dir * sides[i] * width_px * 0.5 + d * along_sign * width_px * 0.25;
+    // Depth zero: always in front of the scene.
+    out.clip = vec4<f32>(c.xy + offset_px / half_screen * c.w, 0.0, c.w);
+    return out;
+}
+
+@fragment
+fn fs_overlay(in: OverlayOut) -> @location(0) vec4<f32> {
+    return in.color;
+}

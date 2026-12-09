@@ -20,6 +20,19 @@ pub enum DisplayMode {
     SolidWithWireframe,
 }
 
+/// A line drawn on top of the scene (ignoring depth), used for the move,
+/// rotate and scale handles.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
+pub struct OverlayLine {
+    pub a: [f32; 3],
+    pub b: [f32; 3],
+    /// Straight (non-premultiplied) RGBA.
+    pub color: [f32; 4],
+    /// Thickness in screen pixels.
+    pub width_px: f32,
+}
+
 #[derive(Clone, Debug)]
 pub struct ViewportSettings {
     pub mode: DisplayMode,
@@ -30,6 +43,8 @@ pub struct ViewportSettings {
     /// for box select), as `[min_x, min_y, max_x, max_y]` in screen
     /// coordinates where -1, -1 is the bottom left and 1, 1 the top right.
     pub selection_rect: Option<[f32; 4]>,
+    /// Lines to draw over the scene, drawn before the selection rectangle.
+    pub overlay_lines: Vec<OverlayLine>,
 }
 
 impl Default for ViewportSettings {
@@ -39,6 +54,7 @@ impl Default for ViewportSettings {
             show_grid: true,
             background: [0.045, 0.047, 0.055],
             selection_rect: None,
+            overlay_lines: Vec::new(),
         }
     }
 }
@@ -99,6 +115,7 @@ pub struct Renderer {
     wire_pipeline: wgpu::RenderPipeline,
     grid_pipeline: wgpu::RenderPipeline,
     rect_pipeline: wgpu::RenderPipeline,
+    overlay_pipeline: wgpu::RenderPipeline,
     highlight_face_pipeline: wgpu::RenderPipeline,
     highlight_edge_pipeline: wgpu::RenderPipeline,
     highlight_point_pipeline: wgpu::RenderPipeline,
@@ -274,6 +291,24 @@ impl Renderer {
             Some(wgpu::BlendState::ALPHA_BLENDING),
         );
 
+        let overlay_instances = [wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<OverlayLine>() as u64,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &wgpu::vertex_attr_array![
+                0 => Float32x3, 1 => Float32x3, 2 => Float32x4, 3 => Float32
+            ],
+        }];
+        let overlay_pipeline = make_pipeline(
+            "overlay lines",
+            &grid_layout,
+            "vs_overlay",
+            "fs_overlay",
+            &overlay_instances,
+            wgpu::PrimitiveTopology::TriangleList,
+            false,
+            wgpu::DepthBiasState::default(),
+            Some(wgpu::BlendState::ALPHA_BLENDING),
+        );
         let rect_pipeline = make_pipeline(
             "selection rectangle",
             &grid_layout,
@@ -343,6 +378,7 @@ impl Renderer {
             wire_pipeline,
             grid_pipeline,
             rect_pipeline,
+            overlay_pipeline,
             highlight_face_pipeline,
             highlight_edge_pipeline,
             highlight_point_pipeline,
@@ -490,6 +526,14 @@ impl Renderer {
         self.ensure_depth(size);
         self.write_camera(size, camera, settings);
 
+        let overlay_buffer = (!settings.overlay_lines.is_empty()).then(|| {
+            self.device
+                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("overlay lines"),
+                    contents: bytemuck::cast_slice(&settings.overlay_lines),
+                    usage: wgpu::BufferUsages::VERTEX,
+                })
+        });
         let depth = self.depth.as_ref().expect("created above");
         let mut encoder = self
             .device
@@ -568,6 +612,11 @@ impl Renderer {
             if settings.show_grid {
                 pass.set_pipeline(&self.grid_pipeline);
                 pass.draw(0..6, 0..1);
+            }
+            if let Some(buffer) = &overlay_buffer {
+                pass.set_pipeline(&self.overlay_pipeline);
+                pass.set_vertex_buffer(0, buffer.slice(..));
+                pass.draw(0..6, 0..settings.overlay_lines.len() as u32);
             }
             if settings.selection_rect.is_some() {
                 pass.set_pipeline(&self.rect_pipeline);
