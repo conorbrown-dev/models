@@ -89,7 +89,10 @@ Make Path A the main plan and treat Path B as an optional speed-up later:
 - Path A's real risks are the web view's WebGPU support, which is why the macOS
   version and a Linux answer matter.
 
-## Decision for you
+## Decision (made: Tauri with Path A)
+
+The owner chose Tauri with Path A. The options below remain the fallback if
+WebGPU is missing in a platform's web view.
 
 If WebGPU turns out to be missing in the web view on a platform you care about
 (most likely Linux, or macOS older than 26), the options are:

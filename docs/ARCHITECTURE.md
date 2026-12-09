@@ -37,14 +37,40 @@ wgpu is a Rust graphics library that sits on top of Vulkan, Metal and
 DirectX on desktop and on WebGPU in the browser. One renderer, written once,
 serves both targets.
 
-### UI shell (decision pending; findings in docs/VIEWPORT_EMBEDDING.md)
+### UI shell (decided: web UI + WASM core, shipped in Tauri)
 
-The panels around the viewport (outliner, properties, node editors, timeline)
-are a lot of interface work. A web UI in React and TypeScript inside Tauri is
-much faster to build than native Rust UI. The open engineering question is how
-to embed a native GPU viewport next to that web UI; it should be prototyped
-before committing. The fallback is to draw the viewport on a WebGPU canvas
-inside the web UI.
+**Decision (made by the project owner):** the panels (outliner, properties,
+node editors, timeline) are a web UI in React and TypeScript. The viewport is
+the same Rust renderer compiled to WebAssembly (`modeler-web`), drawing on a
+WebGPU canvas inside that page. The page is wrapped as a desktop app with
+Tauri. The page itself knows nothing about Tauri, so the same build also runs
+in a plain browser.
+
+Why this holds together: `modeler-core` and the renderer stay the one source of
+truth; the shell only hosts a page. This was chosen over native Rust UI
+(too much work for node editors and timelines) and over the native-surface
+trick (platform-specific, X11-only on Linux).
+
+**Known risk, and what to do about it.** Tauri uses the operating system's web
+view, and WebGPU there is not guaranteed:
+- Windows (WebView2, Chromium): expected to work; not yet tried inside Tauri.
+- macOS (WKWebView): WebGPU only on macOS 26 or later. On older versions the
+  viewport will not start.
+- Linux (WebKitGTK): no sign of WebGPU support.
+
+The page already shows a clear message when `navigator.gpu` is missing, so a
+failure is visible rather than a blank window. If the test on the owner's Mac
+(or later a Linux machine) fails, the page does not need to change: swap the
+shell for Electron (bundled Chromium, same WebGPU everywhere) or ship a
+browser-only build for that platform.
+
+**Next steps for the shell:**
+1. Owner runs `crates/modeler-web/build.sh serve` / `build.ps1` in the Tauri
+   web view on the Mac and reports macOS version and whether the scene shows.
+2. Scaffold a Tauri app that loads the `modeler-web` page and prove the
+   viewport draws inside WebView2 (Windows) and WKWebView (macOS).
+3. Expose the scene to the page (select, tools, undo, save/open) through
+   `modeler-web`, then build the panels around it.
 
 ## What `modeler-core` contains today
 
@@ -226,7 +252,7 @@ inside the web UI.
 
 ## Likely next steps
 
-1. Run the embedding prototypes on real hardware and pick the UI shell.
+1. Prove the viewport inside Tauri's web view on Windows and macOS (shell is decided; see above).
 2. Pixel-tolerance picking; lasso and paint select.
 3. Bevelling vertices, and smoother corner patches for rounded bevels (the
    caps are single faces, so they are slightly faceted).
