@@ -1,0 +1,22 @@
+[package]
+name = "viewport-embed"
+description = "Experiment: a native wgpu viewport behind a transparent web UI (the wry technique Tauri is built on)"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+# Standalone on purpose: it needs web-engine system libraries on Linux, and
+# must not affect `cargo build` for the main workspace.
+[workspace]
+
+[dependencies]
+modeler-core = { path = "../../crates/modeler-core" }
+modeler-render = { path = "../../crates/modeler-render" }
+wgpu = "31"
+winit = "0.30"
+wry = "0.58"
+pollster = "1"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = "0.19"
+x11-dl = "2"

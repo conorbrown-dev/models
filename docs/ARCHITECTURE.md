@@ -19,8 +19,10 @@ crates/
   modeler-render/   (exists)  wgpu renderer: orbit camera, grid, shaded and wireframe meshes.
                               Draws into any texture, so windows, offscreen images and (later)
                               web canvases all share it. Selection drawing still to come.
+  modeler-web/      (exists)  WebAssembly build: the viewport on a WebGPU canvas
   modeler-app/      (planned) desktop shell
-  modeler-web/      (planned) WebAssembly build for the browser, for viewing and sharing
+experiments/
+  viewport-embed/   native viewport behind a transparent web view (see docs/VIEWPORT_EMBEDDING.md)
 ```
 
 ### Why `modeler-core` has no dependencies
@@ -35,7 +37,7 @@ wgpu is a Rust graphics library that sits on top of Vulkan, Metal and
 DirectX on desktop and on WebGPU in the browser. One renderer, written once,
 serves both targets.
 
-### UI shell (decision pending)
+### UI shell (decision pending; findings in docs/VIEWPORT_EMBEDDING.md)
 
 The panels around the viewport (outliner, properties, node editors, timeline)
 are a lot of interface work. A web UI in React and TypeScript inside Tauri is
@@ -84,7 +86,7 @@ inside the web UI.
 
 ## Likely next steps
 
-1. UI shell prototype and the viewport-embedding experiment.
+1. Run the embedding prototypes on real hardware and pick the UI shell.
 2. Half-edge mesh structure, needed for extrude, bevel, loop cut and subdivision.
 3. Selection model (vertex, edge, face) and picking by casting a ray into the scene.
 4. Renderer polish: anti-aliasing, smooth shading option, selection highlights,
