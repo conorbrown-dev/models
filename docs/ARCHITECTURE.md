@@ -92,6 +92,14 @@ inside the web UI.
   become the selection. Needs exactly one selected edge. A loop that would pass
   through the same face twice is refused (`LoopCrossesItself`; this guard has
   no test yet because I could not build a valid mesh that triggers it).
+- **subdivide**: Catmull-Clark smoothing. Each round puts a point in every
+  face and on every edge, moves the old points toward their surroundings, and
+  replaces each face with one quad per corner, so any mesh becomes all quads
+  and the outside stays outside. Open borders stay clean curves. The shape
+  shrinks a little each round, settling toward a smooth blob (a 2-unit cube
+  settles near volume 2.6). `subdivide_node` is one undo step and drops
+  selected parts. Capped at one million faces. No creases yet, so every edge
+  rounds off equally.
 - **obj**: read and write Wavefront OBJ, the plain-text format every 3D tool opens.
 
 ## What `modeler-render` contains today
@@ -142,7 +150,9 @@ inside the web UI.
 
 1. Run the embedding prototypes on real hardware and pick the UI shell.
 2. Box select; pixel-tolerance picking.
-3. More editing operations: bevel, subdivision (extrude and loop cut are done).
+3. More editing operations: bevel (extrude, loop cut and subdivision are done).
+   Subdivision could also get edge creases and a live "modifier" form that
+   keeps the original mesh instead of replacing it.
 4. Renderer polish: anti-aliasing, smooth shading option, updating only
    changed objects instead of rebuilding all of them.
 5. Native project file format with versioning.

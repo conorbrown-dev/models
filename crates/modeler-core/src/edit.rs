@@ -16,6 +16,10 @@ pub enum EditError {
     NothingSelected,
     /// A loop cut needs at least one cut.
     ZeroCuts,
+    /// Subdividing needs at least one level.
+    ZeroLevels,
+    /// Subdividing again would make the mesh too large to handle.
+    TooLarge,
     /// The edge given does not exist in the mesh.
     EdgeNotFound(u32, u32),
     /// The ring of faces would pass through the same face twice (once along
@@ -45,6 +49,8 @@ impl std::fmt::Display for EditError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             EditError::NothingSelected => write!(f, "no faces selected"),
+            EditError::ZeroLevels => write!(f, "subdivision needs at least one level"),
+            EditError::TooLarge => write!(f, "the subdivided mesh would be too large"),
             EditError::ZeroCuts => write!(f, "a loop cut needs at least one cut"),
             EditError::EdgeNotFound(a, b) => write!(f, "there is no edge between {a} and {b}"),
             EditError::LoopCrossesItself => write!(f, "the edge loop crosses itself"),
@@ -235,7 +241,7 @@ pub fn extrude_selected_faces(
 }
 
 /// Record a mesh change plus "these parts are now selected" as one undo step.
-fn commit_mesh_edit(
+pub(crate) fn commit_mesh_edit(
     scene: &mut Scene,
     history: &mut History,
     node: NodeId,

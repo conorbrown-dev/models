@@ -321,6 +321,24 @@ impl ApplicationHandler for App {
                             }
                         }
                     }
+                    Key::Character("s") | Key::Character("S") => {
+                        // Smooth the active object (Catmull-Clark subdivision).
+                        let Some(node) = self.scene.selection().active() else {
+                            return;
+                        };
+                        match modeler_core::subdivide_node(
+                            &mut self.scene,
+                            &mut self.history,
+                            node,
+                            1,
+                        ) {
+                            Ok(()) => self.refresh_scene(),
+                            Err(e) => {
+                                eprintln!("subdivide: {e}");
+                                return;
+                            }
+                        }
+                    }
                     Key::Named(NamedKey::Escape) => event_loop.exit(),
                     _ => return,
                 }

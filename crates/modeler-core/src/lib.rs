@@ -12,6 +12,7 @@ pub mod picking;
 pub mod primitives;
 pub mod scene;
 pub mod selection;
+pub mod subdivide;
 
 pub use edit::{
     extrude_faces, extrude_faces_along_normal, extrude_selected_faces, loop_cut,
@@ -24,3 +25,4 @@ pub use mesh::{Mesh, MeshError};
 pub use picking::{pick, pick_mesh, pick_node, select_at, MeshHit, Pick, PickMode, Ray, SceneHit};
 pub use scene::{Node, NodeId, Scene, SceneError};
 pub use selection::{Element, ElementKind, SelectOp, Selection};
+pub use subdivide::{subdivide, subdivide_node};
