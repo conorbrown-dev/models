@@ -293,7 +293,7 @@ impl Renderer {
             let uniform = ObjectUniform {
                 model: model.m,
                 normal_matrix: normal_matrix.m,
-                color: palette(node.id.0),
+                color: shade_for_selection(palette(node.id.0), scene, node.id),
             };
             let uniform_buffer =
                 self.device
@@ -513,6 +513,27 @@ fn transpose(m: &Mat4) -> Mat4 {
         }
     }
     Mat4 { m: out }
+}
+
+/// Selected objects are tinted orange; the active one (the one the
+/// properties panel would show) more strongly.
+fn shade_for_selection(base: [f32; 4], scene: &Scene, id: modeler_core::NodeId) -> [f32; 4] {
+    let selection = scene.selection();
+    if !selection.contains_node(id) {
+        return base;
+    }
+    let strength = if selection.active() == Some(id) {
+        0.75
+    } else {
+        0.5
+    };
+    let orange = [1.0, 0.55, 0.1];
+    [
+        base[0] + (orange[0] - base[0]) * strength,
+        base[1] + (orange[1] - base[1]) * strength,
+        base[2] + (orange[2] - base[2]) * strength,
+        base[3],
+    ]
 }
 
 /// A gentle colour per object so neighbours are easy to tell apart.

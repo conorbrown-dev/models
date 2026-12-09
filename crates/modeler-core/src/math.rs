@@ -187,6 +187,23 @@ impl Mat4 {
         )
     }
 
+    /// Like [`Mat4::transform_point`] but for matrices that include a
+    /// perspective lens: after multiplying, the result is divided by the
+    /// "distance factor" that makes far things small. Returns `None` if that
+    /// factor is zero, which means the point has no position on screen.
+    pub fn project_point(&self, p: Vec3) -> Option<Vec3> {
+        let m = &self.m;
+        let w = m[3] * p.x + m[7] * p.y + m[11] * p.z + m[15];
+        if w.abs() < 1e-12 {
+            return None;
+        }
+        Some(Vec3::new(
+            (m[0] * p.x + m[4] * p.y + m[8] * p.z + m[12]) / w,
+            (m[1] * p.x + m[5] * p.y + m[9] * p.z + m[13]) / w,
+            (m[2] * p.x + m[6] * p.y + m[10] * p.z + m[14]) / w,
+        ))
+    }
+
     /// Move a direction (not a position): rotation and scale apply, the
     /// translation part is ignored. Use this for normals and ray directions.
     pub fn transform_vector(&self, v: Vec3) -> Vec3 {
@@ -507,6 +524,19 @@ mod tests {
         }
         .to_matrix();
         assert!(flat.inverse().is_none());
+    }
+
+    #[test]
+    fn projecting_then_unprojecting_returns_the_same_point() {
+        let vp = Mat4::perspective(0.9, 1.3, 0.1, 50.0).mul(&Mat4::look_at(
+            Vec3::new(2.0, 3.0, 4.0),
+            Vec3::ZERO,
+            Vec3::new(0.0, 1.0, 0.0),
+        ));
+        let p = Vec3::new(0.4, -0.2, 0.7);
+        let on_screen = vp.project_point(p).unwrap();
+        let back = vp.inverse().unwrap().project_point(on_screen).unwrap();
+        assert!(back.approx_eq(p, 1e-3));
     }
 
     #[test]

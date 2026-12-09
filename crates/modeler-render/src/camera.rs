@@ -6,7 +6,7 @@
 //! Yaw swings it around the vertical axis; pitch lifts it up or down.
 //! Everything here is plain math, so it is tested without any GPU.
 
-use modeler_core::{Mat4, Vec3};
+use modeler_core::{Mat4, Ray, Vec3};
 
 const UP: Vec3 = Vec3::new(0.0, 1.0, 0.0);
 /// Stop just short of straight up/down, where "which way is up" is undefined
@@ -77,6 +77,20 @@ impl OrbitCamera {
     /// The single matrix that takes a world point to the screen.
     pub fn view_projection(&self, aspect: f32) -> Mat4 {
         self.projection_matrix(aspect).mul(&self.view_matrix())
+    }
+
+    /// The line of sight through a pixel, for picking. `x` and `y` are pixel
+    /// positions counted from the top-left corner of a viewport that is
+    /// `width` by `height` pixels.
+    pub fn pick_ray(&self, x: f32, y: f32, width: f32, height: f32) -> Option<Ray> {
+        if width < 1.0 || height < 1.0 {
+            return None;
+        }
+        // Pixels run left-to-right and top-to-bottom; the ray wants -1..1
+        // with up as positive.
+        let ndc_x = x / width * 2.0 - 1.0;
+        let ndc_y = 1.0 - y / height * 2.0;
+        Ray::from_screen(&self.view_projection(width / height), ndc_x, ndc_y)
     }
 
     /// Swing the camera around the target. `dx` and `dy` are radians:
@@ -184,6 +198,41 @@ mod tests {
         assert!((cam.distance - 4.0).abs() < 1e-5);
         cam.zoom(1e-9);
         assert!(cam.distance >= cam.near);
+    }
+
+    #[test]
+    fn the_middle_pixel_looks_straight_at_the_target() {
+        let cam = OrbitCamera::default();
+        let ray = cam.pick_ray(400.0, 300.0, 800.0, 600.0).unwrap();
+        assert!(ray.direction.approx_eq(cam.forward(), 1e-4));
+        // The ray passes through the target.
+        let to_target = cam.target - ray.origin;
+        assert!(ray
+            .at(to_target.dot(ray.direction))
+            .approx_eq(cam.target, 1e-3));
+    }
+
+    #[test]
+    fn a_point_projected_to_a_pixel_is_found_again_from_that_pixel() {
+        let mut cam = OrbitCamera::default();
+        cam.orbit(0.7, -0.2);
+        cam.pan(0.1, 0.05);
+        let (w, h) = (1000.0, 700.0);
+        let p = Vec3::new(0.5, 0.3, -0.8);
+        let s = cam.view_projection(w / h).project_point(p).unwrap();
+        // Back from -1..1 to pixels (and flip y), then cast a ray through it.
+        let (px, py) = ((s.x + 1.0) * 0.5 * w, (1.0 - s.y) * 0.5 * h);
+        let ray = cam.pick_ray(px, py, w, h).unwrap();
+        // The point must lie on that ray: no sideways distance from it.
+        let along = (p - ray.origin).dot(ray.direction);
+        assert!(ray.at(along).approx_eq(p, 1e-3));
+    }
+
+    #[test]
+    fn a_zero_sized_viewport_gives_no_ray() {
+        assert!(OrbitCamera::default()
+            .pick_ray(0.0, 0.0, 0.0, 0.0)
+            .is_none());
     }
 
     #[test]

@@ -64,6 +64,15 @@ inside the web UI.
   surrounds a point), converting to and from `Mesh` exactly. Works on open
   meshes and faces of any size, and rejects flipped or pinched geometry.
   Includes a `validate` check for future editing code to call in its tests.
+- **selection**: what is selected (whole objects, or points, edges and faces of
+  a mesh), with replace / add / toggle / remove. It lives in the scene, and
+  changing it is a `SetSelection` command, so selecting is undoable. A
+  selection may mention deleted objects; they are ignored until undo brings
+  them back.
+- **picking**: turns a screen position into a ray and finds the nearest face
+  under it, for every object, correctly for moved, rotated and stretched
+  objects. Chooses the nearest corner or edge of the face that was hit.
+  `select_at` runs a click through the history.
 - **obj**: read and write Wavefront OBJ, the plain-text format every 3D tool opens.
 
 ## What `modeler-render` contains today
@@ -77,6 +86,8 @@ inside the web UI.
   camera are tinted red so inside-out geometry is easy to spot.
 - **grid**: computed per pixel in the shader, so it stays crisp, fades with
   distance and needs no geometry. The x axis is red and the z axis is blue.
+- **selection tint**: selected objects are drawn orange, the active one more
+  strongly. Selected points, edges and faces are not drawn yet.
 - **offscreen**: renders a frame with no window and reads the pixels back.
   The test suite uses it to check real rendered images, including on a
   machine with only a software GPU.
@@ -88,11 +99,22 @@ inside the web UI.
 - Faces list corners counter-clockwise as seen from outside.
 - Angles are in radians.
 
+## Known limits
+
+- Picking tests every triangle of every object on each click. Fine for the
+  scenes so far; it will need a spatial index (a BVH) for large ones.
+- Choosing a point or edge only considers the face directly under the cursor.
+  There is no "near miss" pixel tolerance, so you cannot pick a vertex by
+  clicking just outside the object's outline.
+- Box select and see-through (X-ray) selection do not exist yet.
+- Concave faces are cut into triangles by fanning from the first corner, which
+  is wrong for some shapes. Fine for everything the primitives produce.
+
 ## Likely next steps
 
 1. Run the embedding prototypes on real hardware and pick the UI shell.
-2. Selection model (vertex, edge, face) and picking by casting a ray into the scene.
+2. Draw selected points, edges and faces; box select; pixel-tolerance picking.
 3. Editing operations on the half-edge mesh: extrude, bevel, loop cut, subdivision.
-4. Renderer polish: anti-aliasing, smooth shading option, selection highlights,
-   updating only changed objects instead of rebuilding all of them.
+4. Renderer polish: anti-aliasing, smooth shading option, updating only
+   changed objects instead of rebuilding all of them.
 5. Native project file format with versioning.

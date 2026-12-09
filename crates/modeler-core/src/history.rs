@@ -7,6 +7,7 @@
 
 use crate::math::Transform;
 use crate::scene::{Node, NodeId, Scene, SceneError};
+use crate::selection::Selection;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Command {
@@ -22,6 +23,22 @@ pub enum Command {
         before: String,
         after: String,
     },
+    /// Change what is selected. Build it with [`Command::select`].
+    SetSelection {
+        before: Selection,
+        after: Selection,
+    },
+}
+
+impl Command {
+    /// A command that makes `after` the selection, remembering the current
+    /// one so it can be undone.
+    pub fn select(scene: &Scene, after: Selection) -> Command {
+        Command::SetSelection {
+            before: scene.selection().clone(),
+            after,
+        }
+    }
 }
 
 impl Command {
@@ -37,6 +54,10 @@ impl Command {
                 scene.get_mut(*id)?.name = after.clone();
                 Ok(())
             }
+            Command::SetSelection { after, .. } => {
+                scene.set_selection(after.clone());
+                Ok(())
+            }
         }
     }
 
@@ -50,6 +71,10 @@ impl Command {
             }
             Command::Rename { id, before, .. } => {
                 scene.get_mut(*id)?.name = before.clone();
+                Ok(())
+            }
+            Command::SetSelection { before, .. } => {
+                scene.set_selection(before.clone());
                 Ok(())
             }
         }
@@ -76,6 +101,12 @@ impl History {
     }
 
     /// Returns false when there was nothing to undo.
+    /// Make `after` the selection, as an undoable step.
+    pub fn select(&mut self, scene: &mut Scene, after: Selection) -> Result<(), SceneError> {
+        let command = Command::select(scene, after);
+        self.execute(scene, command)
+    }
+
     pub fn undo(&mut self, scene: &mut Scene) -> Result<bool, SceneError> {
         let Some(command) = self.undo_stack.pop() else {
             return Ok(false);

@@ -2,11 +2,13 @@
 //!
 //!   left-drag or middle-drag   orbit       right-drag, or shift + drag   pan
 //!   scroll wheel               zoom        1 / 2 / 3   solid, wireframe, both
+//!   click                      select      shift/ctrl + click   add / toggle
+//!   Ctrl+Z / Ctrl+Shift+Z     undo / redo
 //!   F                          frame all   G           toggle grid
 //!
 //!     cargo run -p modeler-render --example viewer
 
-use modeler_core::Vec3;
+use modeler_core::{History, PickMode, SelectOp, Vec3};
 use modeler_render::{demo::demo_scene, DisplayMode, OrbitCamera, Renderer, ViewportSettings};
 use std::sync::Arc;
 use winit::application::ApplicationHandler;
@@ -30,7 +32,10 @@ struct App {
     camera: OrbitCamera,
     settings: ViewportSettings,
     scene: modeler_core::Scene,
+    history: History,
     dragging: Option<MouseButton>,
+    /// Where the mouse button went down, to tell a click from a drag.
+    press_at: (f64, f64),
     modifiers: ModifiersState,
     last_cursor: (f64, f64),
 }
@@ -44,7 +49,9 @@ impl App {
             camera,
             settings: ViewportSettings::default(),
             scene: demo_scene(),
+            history: History::new(),
             dragging: None,
+            press_at: (0.0, 0.0),
             modifiers: ModifiersState::empty(),
             last_cursor: (0.0, 0.0),
         }
@@ -129,6 +136,40 @@ impl App {
         gfx.queue.present(frame);
     }
 
+    /// A click: pick what is under the cursor and select it.
+    fn click(&mut self) {
+        let Some(gfx) = self.gfx.as_ref() else { return };
+        let (w, h) = (gfx.config.width as f32, gfx.config.height as f32);
+        let Some(ray) =
+            self.camera
+                .pick_ray(self.last_cursor.0 as f32, self.last_cursor.1 as f32, w, h)
+        else {
+            return;
+        };
+        let op = if self.modifiers.control_key() || self.modifiers.super_key() {
+            SelectOp::Toggle
+        } else if self.modifiers.shift_key() {
+            SelectOp::Add
+        } else {
+            SelectOp::Replace
+        };
+        let _ = modeler_core::select_at(
+            &mut self.scene,
+            &mut self.history,
+            &ray,
+            PickMode::Object,
+            op,
+        );
+        self.refresh_scene();
+    }
+
+    fn refresh_scene(&mut self) {
+        if let Some(gfx) = self.gfx.as_mut() {
+            gfx.renderer.set_scene(&self.scene);
+        }
+        self.redraw();
+    }
+
     fn redraw(&self) {
         if let Some(gfx) = &self.gfx {
             gfx.window.request_redraw();
@@ -157,7 +198,21 @@ impl ApplicationHandler for App {
             WindowEvent::RedrawRequested => self.draw(),
             WindowEvent::ModifiersChanged(m) => self.modifiers = m.state(),
             WindowEvent::MouseInput { state, button, .. } => {
-                self.dragging = (state == ElementState::Pressed).then_some(button);
+                match state {
+                    ElementState::Pressed => {
+                        self.dragging = Some(button);
+                        self.press_at = self.last_cursor;
+                    }
+                    ElementState::Released => {
+                        self.dragging = None;
+                        // Hardly any movement since the press: a click, not a drag.
+                        let moved = (self.last_cursor.0 - self.press_at.0)
+                            .hypot(self.last_cursor.1 - self.press_at.1);
+                        if button == MouseButton::Left && moved < 4.0 {
+                            self.click();
+                        }
+                    }
+                }
             }
             WindowEvent::CursorMoved { position, .. } => {
                 let (dx, dy) = (
@@ -199,6 +254,16 @@ impl ApplicationHandler for App {
                     Key::Character("f") | Key::Character("F") => {
                         self.camera
                             .frame_bounds(Vec3::new(-4.6, 0.0, -1.0), Vec3::new(4.6, 1.8, 1.0));
+                    }
+                    Key::Character("z") | Key::Character("Z")
+                        if self.modifiers.control_key() || self.modifiers.super_key() =>
+                    {
+                        let _ = if self.modifiers.shift_key() {
+                            self.history.redo(&mut self.scene)
+                        } else {
+                            self.history.undo(&mut self.scene)
+                        };
+                        self.refresh_scene();
                     }
                     Key::Named(NamedKey::Escape) => event_loop.exit(),
                     _ => return,

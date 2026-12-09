@@ -167,3 +167,78 @@ fn changing_the_image_size_between_frames_works() {
     assert_eq!(small.len(), 64 * 48 * 4);
     assert_eq!(big.len(), 200 * 150 * 4);
 }
+
+#[test]
+fn a_selected_object_is_drawn_tinted_orange() {
+    let Some(gpu) = gpu() else { return };
+    let mut scene = cube_scene();
+    let id = scene.nodes().next().unwrap().id;
+    let mut r = gpu.renderer();
+
+    r.set_scene(&scene);
+    let plain = pixel(&render(&mut r, DisplayMode::Solid, false), W / 2, H / 2);
+
+    let mut history = History::new();
+    let chosen = scene
+        .selection()
+        .with_node(id, modeler_core::SelectOp::Replace);
+    history.select(&mut scene, chosen).unwrap();
+    r.set_scene(&scene);
+    let tinted = pixel(&render(&mut r, DisplayMode::Solid, false), W / 2, H / 2);
+
+    // Orange means plenty of red and little blue; the plain grey cube has both about equal.
+    assert!(tinted[0] as i32 - tinted[2] as i32 > 60, "{tinted:?}");
+    assert!((plain[0] as i32 - plain[2] as i32).abs() < 30, "{plain:?}");
+
+    history.undo(&mut scene).unwrap();
+    r.set_scene(&scene);
+    assert_eq!(
+        pixel(&render(&mut r, DisplayMode::Solid, false), W / 2, H / 2),
+        plain
+    );
+}
+
+#[test]
+fn clicking_the_pixel_a_cube_is_drawn_at_selects_that_cube() {
+    // The whole chain: draw a frame, take a pixel where the cube appears,
+    // turn it into a ray with the same camera, and pick.
+    let Some(gpu) = gpu() else { return };
+    let scene = cube_scene();
+    let id = scene.nodes().next().unwrap().id;
+    let mut r = gpu.renderer();
+    r.set_scene(&scene);
+    let cam = front_camera();
+    let img = r.render_to_rgba(
+        W,
+        H,
+        &cam,
+        &ViewportSettings {
+            show_grid: false,
+            ..Default::default()
+        },
+    );
+    let background = pixel(&img, 2, 2);
+
+    let hit_ray = |x: u32, y: u32| {
+        cam.pick_ray(x as f32 + 0.5, y as f32 + 0.5, W as f32, H as f32)
+            .unwrap()
+    };
+    // Every pixel that shows the cube picks it, and every background pixel picks nothing.
+    let mut agree = 0;
+    let mut total = 0;
+    for y in (0..H).step_by(7) {
+        for x in (0..W).step_by(7) {
+            let drawn = pixel(&img, x, y) != background;
+            let picked = modeler_core::pick_node(&scene, &hit_ray(x, y)).map(|h| h.node);
+            total += 1;
+            if drawn == picked.is_some() {
+                agree += 1;
+            }
+            if let Some(n) = picked {
+                assert_eq!(n, id);
+            }
+        }
+    }
+    // Allow a sliver of disagreement for pixels on the cube's anti-aliased-free edge.
+    assert!(agree * 100 >= total * 98, "{agree}/{total} agree");
+}

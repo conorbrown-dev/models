@@ -7,11 +7,15 @@ pub mod history;
 pub mod math;
 pub mod mesh;
 pub mod obj;
+pub mod picking;
 pub mod primitives;
 pub mod scene;
+pub mod selection;
 
 pub use halfedge::{FaceId, HalfEdgeError, HalfEdgeId, HalfEdgeMesh, VertexId};
 pub use history::{Command, History};
 pub use math::{Mat4, Quat, Transform, Vec3};
 pub use mesh::{Mesh, MeshError};
+pub use picking::{pick, pick_mesh, pick_node, select_at, MeshHit, Pick, PickMode, Ray, SceneHit};
 pub use scene::{Node, NodeId, Scene, SceneError};
+pub use selection::{Element, ElementKind, SelectOp, Selection};

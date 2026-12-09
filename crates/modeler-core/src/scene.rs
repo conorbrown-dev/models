@@ -5,6 +5,7 @@
 
 use crate::math::{Mat4, Transform};
 use crate::mesh::Mesh;
+use crate::selection::Selection;
 use std::collections::BTreeMap;
 
 /// Stable identity of a node. Ids are never reused, so an undo that brings a
@@ -44,6 +45,7 @@ impl std::error::Error for SceneError {}
 pub struct Scene {
     nodes: BTreeMap<NodeId, Node>,
     next_id: u32,
+    selection: Selection,
 }
 
 impl Scene {
@@ -76,6 +78,22 @@ impl Scene {
 
     pub fn is_empty(&self) -> bool {
         self.nodes.is_empty()
+    }
+
+    /// What is selected. May mention deleted objects; see [`Selection`].
+    pub fn selection(&self) -> &Selection {
+        &self.selection
+    }
+
+    /// Replace the selection. Only history commands call this, so every
+    /// selection change can be undone.
+    pub(crate) fn set_selection(&mut self, selection: Selection) {
+        self.selection = selection;
+    }
+
+    /// The selected objects that currently exist.
+    pub fn selected_nodes(&self) -> impl Iterator<Item = &Node> + '_ {
+        self.selection.nodes().filter_map(|id| self.nodes.get(&id))
     }
 
     pub fn children_of(&self, id: NodeId) -> impl Iterator<Item = &Node> {
