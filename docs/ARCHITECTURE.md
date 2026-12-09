@@ -60,6 +60,10 @@ inside the web UI.
   Ids are never reused so undo can bring back a deleted node under the same id.
 - **history**: undo and redo. Every edit is a command that records how to make
   and how to reverse the change; a new edit discards the redo branch.
+- **halfedge**: a mesh that stores adjacency (which faces share an edge, what
+  surrounds a point), converting to and from `Mesh` exactly. Works on open
+  meshes and faces of any size, and rejects flipped or pinched geometry.
+  Includes a `validate` check for future editing code to call in its tests.
 - **obj**: read and write Wavefront OBJ, the plain-text format every 3D tool opens.
 
 ## What `modeler-render` contains today
@@ -87,8 +91,8 @@ inside the web UI.
 ## Likely next steps
 
 1. Run the embedding prototypes on real hardware and pick the UI shell.
-2. Half-edge mesh structure, needed for extrude, bevel, loop cut and subdivision.
-3. Selection model (vertex, edge, face) and picking by casting a ray into the scene.
+2. Selection model (vertex, edge, face) and picking by casting a ray into the scene.
+3. Editing operations on the half-edge mesh: extrude, bevel, loop cut, subdivision.
 4. Renderer polish: anti-aliasing, smooth shading option, selection highlights,
    updating only changed objects instead of rebuilding all of them.
 5. Native project file format with versioning.
