@@ -17,13 +17,17 @@ output matches the native renderer, colours included, and orbit, zoom and the
 display-mode buttons work from an ordinary HTML page. The live render loop ran
 at about 60 callbacks per second with no GPU errors.
 
-**Not verified:** any real GPU, Safari/WKWebView, WebView2, or speed.
+**Verified on your Windows desktop (RTX 4070 Ti SUPER):** the page built with
+`build.ps1` and the 3D scene showed in the browser. Not yet confirmed: orbit
+and zoom feel, speed, or which browser (Chrome vs Edge).
+
+**Not verified:** macOS, Safari/WKWebView, WebView2 inside Tauri, or speed.
 
 What it depends on, per platform (from the sources linked below, not tested):
 
 | Platform | The web view Tauri uses | WebGPU there |
 |---|---|---|
-| Windows | WebView2 (Chromium) | Expected to work |
+| Windows | WebView2 (Chromium) | Works in a desktop browser (confirmed); WebView2 itself not yet tried |
 | macOS | WKWebView | Only on macOS 26 (Tahoe) and later, and a Safari 26.4 fix was needed for one reported failure |
 | Linux | WebKitGTK | No sign it is supported; the sources I found are from 2023, so check the current WebKitGTK release notes |
 
