@@ -1,0 +1,10 @@
+[package]
+name = "modeler-core"
+description = "UI-independent core of a 3D modeling application: math, meshes, scene, undo/redo, OBJ I/O"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# Deliberately no dependencies: the core must compile for native and for
+# WebAssembly without dragging in a windowing or graphics toolkit.
+[dependencies]
