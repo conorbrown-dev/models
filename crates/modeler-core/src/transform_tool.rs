@@ -8,9 +8,10 @@
 //! into the undo history, as one step. Cancelling puts everything back.
 //!
 //! Changes are made about the *pivot*: the average position of what is being
-//! transformed. Handles line up with the world axes.
+//! transformed. Handles line up with the world axes, an object's own axes, or
+//! the camera's, as chosen by [`Orientation`].
 
-use crate::gizmo::{angle_about, axis_param, plane_offset, Axis, GizmoKind, Handle};
+use crate::gizmo::{angle_about, axis_param, plane_offset, Axis, Frame, GizmoKind, Handle};
 use crate::history::{Command, History};
 use crate::math::{Mat4, Transform, Vec3};
 use crate::mesh::Mesh;
@@ -110,6 +111,68 @@ pub fn transform_target(scene: &Scene, mode: PickMode) -> Option<(TransformTarge
     ))
 }
 
+/// Which way the gizmo's handles point.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Orientation {
+    /// Along the world's own axes.
+    #[default]
+    World,
+    /// Along the turning of the active object (for mesh parts, of the object
+    /// they belong to), so a turned box scales along its own sides.
+    Local,
+    /// Along the screen: right, up, and toward the viewer.
+    View,
+}
+
+impl Orientation {
+    /// The next one in the cycle World, Local, View.
+    pub fn next(self) -> Orientation {
+        match self {
+            Orientation::World => Orientation::Local,
+            Orientation::Local => Orientation::View,
+            Orientation::View => Orientation::World,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Orientation::World => "world",
+            Orientation::Local => "local",
+            Orientation::View => "view",
+        }
+    }
+}
+
+/// The axes the gizmo should use for `target`. `view` is the camera's frame.
+/// For `Local`, the active object is used if it is part of the target,
+/// otherwise the first object in it.
+pub fn transform_frame(
+    scene: &Scene,
+    target: &TransformTarget,
+    orientation: Orientation,
+    view: Frame,
+) -> Frame {
+    match orientation {
+        Orientation::World => Frame::WORLD,
+        Orientation::View => view,
+        Orientation::Local => {
+            let ids: Vec<NodeId> = match target {
+                TransformTarget::Objects(ids) => ids.clone(),
+                TransformTarget::Elements(list) => list.iter().map(|(id, _)| *id).collect(),
+            };
+            let chosen = scene
+                .selection()
+                .active()
+                .filter(|a| ids.contains(a))
+                .or_else(|| ids.first().copied());
+            chosen
+                .and_then(|id| scene.world_matrix(id).ok())
+                .map(|m| Frame::from_matrix(&m))
+                .unwrap_or(Frame::WORLD)
+        }
+    }
+}
+
 /// The change a drag has made so far, measured from where it started.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Delta {
@@ -136,8 +199,14 @@ fn snap_to(value: f32, step: f32) -> f32 {
     (value / step).round() * step
 }
 
-/// The world-space matrix that applies `delta` about `pivot`.
+/// The world-space matrix that applies `delta` about `pivot`, with the
+/// handles along the world axes.
 pub fn delta_matrix(pivot: Vec3, delta: &Delta) -> Mat4 {
+    delta_matrix_in(pivot, &Frame::WORLD, delta)
+}
+
+/// Like [`delta_matrix`], with the handles along the axes of `frame`.
+pub fn delta_matrix_in(pivot: Vec3, frame: &Frame, delta: &Delta) -> Mat4 {
     let about_pivot = |core: Mat4| {
         Transform::from_translation(pivot)
             .to_matrix()
@@ -148,21 +217,24 @@ pub fn delta_matrix(pivot: Vec3, delta: &Delta) -> Mat4 {
         Delta::Translate(v) => Transform::from_translation(v).to_matrix(),
         Delta::Rotate(axis, angle) => about_pivot(
             Transform {
-                rotation: crate::math::Quat::from_axis_angle(axis.direction(), angle),
+                rotation: crate::math::Quat::from_axis_angle(frame.axis(axis), angle),
                 ..Transform::IDENTITY
             }
             .to_matrix(),
         ),
         Delta::ScaleAxis(axis, f) => {
-            let d = axis.direction();
-            let scale = Vec3::ONE + d * (f - 1.0);
-            about_pivot(
-                Transform {
-                    scale,
-                    ..Transform::IDENTITY
+            // Stretch along one direction only: everything keeps its place
+            // across that direction and is scaled along it.
+            let d = frame.axis(axis);
+            let k = f - 1.0;
+            let mut core = Mat4::IDENTITY;
+            let parts = [d.x, d.y, d.z];
+            for col in 0..3 {
+                for row in 0..3 {
+                    core.m[col * 4 + row] += k * parts[row] * parts[col];
                 }
-                .to_matrix(),
-            )
+            }
+            about_pivot(core)
         }
         Delta::ScaleUniform(f) => about_pivot(
             Transform {
@@ -195,6 +267,7 @@ pub struct TransformSession {
     kind: GizmoKind,
     handle: Handle,
     pivot: Vec3,
+    frame: Frame,
     /// Where the mouse was at the start, in whichever form this kind of drag
     /// measures: distance along the axis, an arrow in the rotation plane, or
     /// distance from the pivot on screen.
@@ -216,6 +289,7 @@ impl TransformSession {
         kind: GizmoKind,
         handle: Handle,
         pivot: Vec3,
+        frame: Frame,
         view_proj: &Mat4,
         ray: &Ray,
         ndc: (f32, f32),
@@ -225,6 +299,7 @@ impl TransformSession {
             kind,
             handle,
             pivot,
+            frame,
             start_param: 0.0,
             start_arrow: Vec3::ZERO,
             pivot_screen: (pivot_ndc.x, pivot_ndc.y),
@@ -232,10 +307,10 @@ impl TransformSession {
         };
         match (kind, handle) {
             (GizmoKind::Move, Handle::Axis(a)) => {
-                session.start_param = axis_param(pivot, a.direction(), ray)?;
+                session.start_param = axis_param(pivot, frame.axis(a), ray)?;
             }
             (GizmoKind::Scale, Handle::Axis(a)) => {
-                let t = axis_param(pivot, a.direction(), ray)?;
+                let t = axis_param(pivot, frame.axis(a), ray)?;
                 if t.abs() < 1e-4 {
                     return None;
                 }
@@ -245,7 +320,7 @@ impl TransformSession {
                 session.start_param = (ndc.0 - pivot_ndc.x).hypot(ndc.1 - pivot_ndc.y);
             }
             (GizmoKind::Rotate, Handle::Axis(a)) => {
-                let arrow = plane_offset(pivot, a.direction(), ray)?;
+                let arrow = plane_offset(pivot, frame.axis(a), ray)?;
                 if arrow.length() < 1e-6 {
                     return None;
                 }
@@ -292,29 +367,34 @@ impl TransformSession {
         Some(session)
     }
 
+    /// The axes this drag is measured along, fixed when it began.
+    pub fn frame(&self) -> Frame {
+        self.frame
+    }
+
     /// The total change implied by the mouse being where it is now.
     pub fn delta(&self, ray: &Ray, ndc: (f32, f32), snap: bool) -> Option<Delta> {
         match (self.kind, self.handle) {
             (GizmoKind::Move, Handle::Axis(a)) => {
-                let mut d = axis_param(self.pivot, a.direction(), ray)? - self.start_param;
+                let mut d = axis_param(self.pivot, self.frame.axis(a), ray)? - self.start_param;
                 if snap {
                     d = snap_to(d, SNAP_MOVE);
                 }
-                Some(Delta::Translate(a.direction() * d))
+                Some(Delta::Translate(self.frame.axis(a) * d))
             }
             (GizmoKind::Rotate, Handle::Axis(a)) => {
-                let arrow = plane_offset(self.pivot, a.direction(), ray)?;
+                let arrow = plane_offset(self.pivot, self.frame.axis(a), ray)?;
                 if arrow.length() < 1e-6 {
                     return None;
                 }
-                let mut angle = angle_about(a.direction(), self.start_arrow, arrow);
+                let mut angle = angle_about(self.frame.axis(a), self.start_arrow, arrow);
                 if snap {
                     angle = snap_to(angle, SNAP_ROTATE_DEGREES.to_radians());
                 }
                 Some(Delta::Rotate(a, angle))
             }
             (GizmoKind::Scale, Handle::Axis(a)) => {
-                let t = axis_param(self.pivot, a.direction(), ray)?;
+                let t = axis_param(self.pivot, self.frame.axis(a), ray)?;
                 let mut f = t / self.start_param;
                 if snap {
                     f = snap_to(f, SNAP_SCALE);
@@ -344,7 +424,7 @@ impl TransformSession {
 
     /// Put the scene in the state `delta` describes.
     pub fn apply(&self, scene: &mut Scene, delta: &Delta) {
-        let d = delta_matrix(self.pivot, delta);
+        let d = delta_matrix_in(self.pivot, &self.frame, delta);
         for saved in &self.saved {
             match saved {
                 Saved::Object {
@@ -538,9 +618,18 @@ mod tests {
     ) -> (TransformSession, Vec3) {
         let (target, pivot) = transform_target(scene, PickMode::Object).unwrap();
         let (ray, ndc) = mouse_at(grab);
-        let s =
-            TransformSession::begin(scene, &target, kind, handle, pivot, &view_proj(), &ray, ndc)
-                .unwrap();
+        let s = TransformSession::begin(
+            scene,
+            &target,
+            kind,
+            handle,
+            pivot,
+            Frame::WORLD,
+            &view_proj(),
+            &ray,
+            ndc,
+        )
+        .unwrap();
         (s, pivot)
     }
 
@@ -646,6 +735,7 @@ mod tests {
             GizmoKind::Scale,
             Handle::Uniform,
             pivot,
+            Frame::WORLD,
             &view_proj(),
             &ray,
             (p.x, p.y + 0.1),
@@ -833,6 +923,7 @@ mod tests {
             GizmoKind::Move,
             Handle::Axis(Axis::Y),
             pivot,
+            Frame::WORLD,
             &view_proj(),
             &ray,
             ndc,
@@ -889,6 +980,7 @@ mod tests {
             GizmoKind::Scale,
             Handle::Uniform,
             pivot,
+            Frame::WORLD,
             &view_proj(),
             &ray,
             ndc,
@@ -944,6 +1036,7 @@ mod tests {
             GizmoKind::Move,
             Handle::Axis(Axis::X),
             pivot,
+            Frame::WORLD,
             &view_proj(),
             &ray,
             ndc,
@@ -970,6 +1063,172 @@ mod tests {
         assert!(transform_target(&scene, PickMode::Vertex).is_none());
     }
 
+    fn turned(angle: f32) -> Transform {
+        Transform {
+            rotation: crate::math::Quat::from_axis_angle(Vec3::new(0.0, 1.0, 0.0), angle),
+            ..Transform::IDENTITY
+        }
+    }
+
+    #[test]
+    fn frames_come_from_objects_and_the_camera() {
+        // A quarter turn about y takes x to -z and z to x.
+        let f = Frame::from_matrix(&turned(std::f32::consts::FRAC_PI_2).to_matrix());
+        assert!(f.x.approx_eq(Vec3::new(0.0, 0.0, -1.0), 1e-5));
+        assert!(f.y.approx_eq(Vec3::new(0.0, 1.0, 0.0), 1e-5));
+        assert!(f.z.approx_eq(Vec3::new(1.0, 0.0, 0.0), 1e-5));
+        // Stretching and shifting do not change the axes.
+        let mut t = turned(0.7);
+        t.scale = Vec3::new(3.0, 0.5, 2.0);
+        t.translation = Vec3::new(5.0, 6.0, 7.0);
+        let g = Frame::from_matrix(&t.to_matrix());
+        assert!(g.x.dot(g.y).abs() < 1e-5 && g.y.dot(g.z).abs() < 1e-5);
+        assert!((g.x.length() - 1.0).abs() < 1e-5);
+        assert!(g.x.approx_eq(
+            turned(0.7)
+                .to_matrix()
+                .transform_vector(Vec3::new(1.0, 0.0, 0.0)),
+            1e-5
+        ));
+        // A broken matrix falls back to the world axes.
+        assert_eq!(
+            Frame::from_matrix(
+                &Mat4::IDENTITY.mul(
+                    &Transform {
+                        scale: Vec3::ZERO,
+                        ..Transform::IDENTITY
+                    }
+                    .to_matrix()
+                )
+            ),
+            Frame::WORLD
+        );
+        // Seen from the camera, the axes are right, up and toward the viewer.
+        let v = Frame::from_view(Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0));
+        assert_eq!(v, Frame::WORLD);
+        // A camera standing on the +x side looks along -x, so its right is -z
+        // and the direction toward the viewer is +x.
+        let v = Frame::from_view(Vec3::new(0.0, 0.0, -1.0), Vec3::new(0.0, 1.0, 0.0));
+        assert!(v.z.approx_eq(Vec3::new(1.0, 0.0, 0.0), 1e-5), "{:?}", v.z);
+    }
+
+    #[test]
+    fn orientation_picks_the_right_frame() {
+        let (mut scene, mut history) = (Scene::new(), History::new());
+        let a = add(&mut scene, &mut history, None, turned(0.5));
+        let b = add(&mut scene, &mut history, None, turned(1.2));
+        select_nodes(&mut scene, &mut history, &[a, b]);
+        let (target, _) = transform_target(&scene, PickMode::Object).unwrap();
+        let view = Frame::from_view(Vec3::new(0.0, 0.0, -1.0), Vec3::new(0.0, 1.0, 0.0));
+        let frame = |o| transform_frame(&scene, &target, o, view);
+        assert_eq!(frame(Orientation::World), Frame::WORLD);
+        assert_eq!(frame(Orientation::View), view);
+        // The last object selected is the active one.
+        let local = frame(Orientation::Local);
+        assert!(local
+            .x
+            .approx_eq(Frame::from_matrix(&turned(1.2).to_matrix()).x, 1e-5));
+        assert_eq!(Orientation::World.next(), Orientation::Local);
+        assert_eq!(Orientation::View.next(), Orientation::World);
+    }
+
+    #[test]
+    fn moving_along_a_local_axis_follows_the_objects_own_direction() {
+        let (mut scene, mut history) = (Scene::new(), History::new());
+        let id = add(
+            &mut scene,
+            &mut history,
+            None,
+            turned(std::f32::consts::FRAC_PI_4),
+        );
+        select_nodes(&mut scene, &mut history, &[id]);
+        let (target, pivot) = transform_target(&scene, PickMode::Object).unwrap();
+        let frame = Frame::from_matrix(&scene.world_matrix(id).unwrap());
+        let (ray, ndc) = mouse_at(pivot + frame.x * 1.0);
+        let session = TransformSession::begin(
+            &scene,
+            &target,
+            GizmoKind::Move,
+            Handle::Axis(Axis::X),
+            pivot,
+            frame,
+            &view_proj(),
+            &ray,
+            ndc,
+        )
+        .unwrap();
+        let (ray, ndc) = mouse_at(pivot + frame.x * 2.5);
+        session.update(&mut scene, &ray, ndc, false);
+        let moved = world_pos(&scene, id);
+        assert!(moved.approx_eq(pivot + frame.x * 1.5, 1e-3), "{moved:?}");
+        // It really is a slanted direction, not a world axis.
+        assert!(moved.x.abs() > 0.5 && moved.z.abs() > 0.5);
+    }
+
+    #[test]
+    fn scaling_along_a_local_axis_stays_a_clean_stretch() {
+        let (mut scene, mut history) = (Scene::new(), History::new());
+        let id = add(
+            &mut scene,
+            &mut history,
+            None,
+            turned(std::f32::consts::FRAC_PI_4),
+        );
+        select_nodes(&mut scene, &mut history, &[id]);
+        let (target, pivot) = transform_target(&scene, PickMode::Object).unwrap();
+        let frame = Frame::from_matrix(&scene.world_matrix(id).unwrap());
+        let (ray, ndc) = mouse_at(pivot + frame.x * 1.0);
+        let session = TransformSession::begin(
+            &scene,
+            &target,
+            GizmoKind::Scale,
+            Handle::Axis(Axis::X),
+            pivot,
+            frame,
+            &view_proj(),
+            &ray,
+            ndc,
+        )
+        .unwrap();
+        session.apply(&mut scene, &Delta::ScaleAxis(Axis::X, 2.0));
+        let t = scene.get(id).unwrap().transform;
+        // Twice as long along its own x, unchanged otherwise, still turned.
+        assert!(
+            t.scale.approx_eq(Vec3::new(2.0, 1.0, 1.0), 1e-4),
+            "{:?}",
+            t.scale
+        );
+        // Turned the same way as before: its own x still points the same way.
+        let x_now = Transform {
+            rotation: t.rotation,
+            ..Transform::IDENTITY
+        }
+        .to_matrix()
+        .transform_vector(Vec3::new(1.0, 0.0, 0.0));
+        assert!(x_now.approx_eq(frame.x, 1e-4), "{x_now:?}");
+    }
+
+    #[test]
+    fn rotating_about_a_view_axis_uses_that_axis() {
+        // The "toward the viewer" axis of a camera looking along -x.
+        let frame = Frame::from_view(Vec3::new(0.0, 0.0, -1.0), Vec3::new(0.0, 1.0, 0.0));
+        let m = delta_matrix_in(
+            Vec3::ZERO,
+            &frame,
+            &Delta::Rotate(Axis::Z, std::f32::consts::FRAC_PI_2),
+        );
+        // A quarter turn about the viewer axis takes view-right to view-up.
+        assert!(m.transform_vector(frame.x).approx_eq(frame.y, 1e-5));
+        // Moving about the world axes is unchanged.
+        let w = delta_matrix(
+            Vec3::ZERO,
+            &Delta::Rotate(Axis::Y, std::f32::consts::FRAC_PI_2),
+        );
+        assert!(w
+            .transform_vector(Vec3::new(1.0, 0.0, 0.0))
+            .approx_eq(Vec3::new(0.0, 0.0, -1.0), 1e-5));
+    }
+
     #[test]
     fn wrong_handle_for_the_tool_is_refused() {
         let (mut scene, mut history) = (Scene::new(), History::new());
@@ -984,6 +1243,7 @@ mod tests {
                 kind,
                 Handle::Uniform,
                 pivot,
+                Frame::WORLD,
                 &view_proj(),
                 &ray,
                 ndc

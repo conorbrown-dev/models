@@ -28,6 +28,76 @@ impl Axis {
     }
 }
 
+/// A set of three axes at right angles, in world space: which way the
+/// gizmo's X, Y and Z handles point. The world frame is the plain axes; a
+/// local frame follows an object's own turning; a view frame follows the
+/// camera (X right, Y up on screen, Z toward the viewer).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Frame {
+    pub x: Vec3,
+    pub y: Vec3,
+    pub z: Vec3,
+}
+
+impl Frame {
+    pub const WORLD: Frame = Frame {
+        x: Vec3 {
+            x: 1.0,
+            y: 0.0,
+            z: 0.0,
+        },
+        y: Vec3 {
+            x: 0.0,
+            y: 1.0,
+            z: 0.0,
+        },
+        z: Vec3 {
+            x: 0.0,
+            y: 0.0,
+            z: 1.0,
+        },
+    };
+
+    /// The direction of one axis of this frame.
+    pub fn axis(&self, axis: Axis) -> Vec3 {
+        match axis {
+            Axis::X => self.x,
+            Axis::Y => self.y,
+            Axis::Z => self.z,
+        }
+    }
+
+    /// Tidy up two directions (the first one wins) into a proper frame with
+    /// all three axes at right angles. `None` when either direction is
+    /// missing or they point along the same line.
+    pub fn from_two(x: Vec3, y: Vec3) -> Option<Frame> {
+        let x = x.normalized();
+        let y = y - x * x.dot(y);
+        if x.length() < 0.5 || y.length() < 1e-4 {
+            return None;
+        }
+        let y = y.normalized();
+        Some(Frame {
+            x,
+            y,
+            z: x.cross(y),
+        })
+    }
+
+    /// The frame an object's world matrix turns things into, with any
+    /// stretching and shifting ignored. Falls back to the world frame when
+    /// the matrix has no usable turning in it.
+    pub fn from_matrix(m: &Mat4) -> Frame {
+        let column = |i: usize| Vec3::new(m.m[i * 4], m.m[i * 4 + 1], m.m[i * 4 + 2]);
+        Frame::from_two(column(0), column(1)).unwrap_or(Frame::WORLD)
+    }
+
+    /// Axes as seen on screen: `right` and `up` of the camera.
+    pub fn from_view(right: Vec3, up: Vec3) -> Frame {
+        Frame::from_two(right, up).unwrap_or(Frame::WORLD)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum GizmoKind {
     Move,
@@ -60,22 +130,34 @@ pub struct GizmoLine {
 pub struct Gizmo {
     pub pivot: Vec3,
     pub size: f32,
+    /// Which way the three handles point.
+    pub frame: Frame,
 }
 
 const RING_SEGMENTS: usize = 64;
 
 /// The two directions at right angles to `axis`, used to draw its ring.
-fn ring_basis(axis: Axis) -> (Vec3, Vec3) {
+fn ring_basis(frame: &Frame, axis: Axis) -> (Vec3, Vec3) {
     match axis {
-        Axis::X => (Axis::Y.direction(), Axis::Z.direction()),
-        Axis::Y => (Axis::Z.direction(), Axis::X.direction()),
-        Axis::Z => (Axis::X.direction(), Axis::Y.direction()),
+        Axis::X => (frame.y, frame.z),
+        Axis::Y => (frame.z, frame.x),
+        Axis::Z => (frame.x, frame.y),
     }
 }
 
 impl Gizmo {
     pub fn new(pivot: Vec3, size: f32) -> Gizmo {
-        Gizmo { pivot, size }
+        Gizmo {
+            pivot,
+            size,
+            frame: Frame::WORLD,
+        }
+    }
+
+    /// The same gizmo with its handles pointing along `frame`.
+    pub fn with_frame(mut self, frame: Frame) -> Gizmo {
+        self.frame = frame;
+        self
     }
 
     /// Everything to draw. Move and scale handles are a long thin shaft plus a
@@ -89,7 +171,7 @@ impl Gizmo {
                 let shaft_end = if kind == GizmoKind::Move { 0.8 } else { 0.85 };
                 let tip_width = if kind == GizmoKind::Move { 9.0 } else { 11.0 };
                 for axis in Axis::ALL {
-                    let d = axis.direction();
+                    let d = self.frame.axis(axis);
                     let handle = Handle::Axis(axis);
                     out.push(GizmoLine {
                         a: p,
@@ -116,7 +198,7 @@ impl Gizmo {
             }
             GizmoKind::Rotate => {
                 for axis in Axis::ALL {
-                    let (u, v) = ring_basis(axis);
+                    let (u, v) = ring_basis(&self.frame, axis);
                     let point = |i: usize| {
                         let angle = std::f32::consts::TAU * i as f32 / RING_SEGMENTS as f32;
                         p + (u * angle.cos() + v * angle.sin()) * s
@@ -332,6 +414,51 @@ mod tests {
             hit(GizmoKind::Scale, Axis::Y.direction() * 0.7, 8.0),
             Some(Handle::Axis(Axis::Y))
         );
+    }
+
+    #[test]
+    fn handles_follow_a_turned_frame() {
+        // Turned a quarter about y: gizmo x runs along world -z, z along x.
+        let frame = Frame::from_two(Vec3::new(0.0, 0.0, -1.0), Vec3::new(0.0, 1.0, 0.0)).unwrap();
+        let g = Gizmo::new(Vec3::ZERO, 1.0).with_frame(frame);
+        for l in g.lines(GizmoKind::Move) {
+            let Handle::Axis(a) = l.handle else { panic!() };
+            assert!((l.b - l.a).normalized().approx_eq(frame.axis(a), 1e-5));
+        }
+        // The ring of the frame's y axis still lies flat, the others stand up.
+        for l in g.lines(GizmoKind::Rotate) {
+            let Handle::Axis(a) = l.handle else { panic!() };
+            assert!(((l.a - g.pivot).dot(frame.axis(a))).abs() < 1e-5);
+        }
+        // Picking finds the turned handle where it now is on screen.
+        let (vp, size) = front_view();
+        let side = Mat4::perspective(0.8, 1.0, 0.1, 100.0).mul(&Mat4::look_at(
+            Vec3::new(6.0, 0.0, 0.0),
+            Vec3::ZERO,
+            Vec3::new(0.0, 1.0, 0.0),
+        ));
+        let at = px(&side, size, frame.x * 0.5);
+        assert_eq!(
+            g.hit(GizmoKind::Move, &side, size, at, 8.0),
+            Some(Handle::Axis(Axis::X))
+        );
+        // From the front, what lies along world x is now the frame's z handle.
+        let at = px(&vp, size, Vec3::new(0.5, 0.0, 0.0));
+        assert_eq!(
+            g.hit(GizmoKind::Move, &vp, size, at, 8.0),
+            Some(Handle::Axis(Axis::Z))
+        );
+    }
+
+    #[test]
+    fn frames_are_made_right_handed_and_square() {
+        let f = Frame::from_two(Vec3::new(2.0, 0.0, 0.0), Vec3::new(1.0, 3.0, 0.0)).unwrap();
+        assert!(f.x.approx_eq(Vec3::new(1.0, 0.0, 0.0), 1e-6));
+        assert!(f.y.approx_eq(Vec3::new(0.0, 1.0, 0.0), 1e-6));
+        assert!(f.z.approx_eq(Vec3::new(0.0, 0.0, 1.0), 1e-6));
+        // Two directions along the same line, or a missing one, cannot make a frame.
+        assert!(Frame::from_two(Vec3::new(1.0, 0.0, 0.0), Vec3::new(2.0, 0.0, 0.0)).is_none());
+        assert!(Frame::from_two(Vec3::ZERO, Vec3::new(0.0, 1.0, 0.0)).is_none());
     }
 
     #[test]

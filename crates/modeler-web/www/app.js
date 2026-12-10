@@ -73,6 +73,7 @@ try {
     document.querySelector('[data-action="undo"]').disabled = !s.can_undo;
     document.querySelector('[data-action="redo"]').disabled = !s.can_redo;
     $("segments").textContent = "Round: " + s.bevel_segments;
+    $("orientation").textContent = "Axes: " + s.orientation;
     showTitle();
     status.textContent = vp.status() + "  |  " + vp.adapter_name();
   }

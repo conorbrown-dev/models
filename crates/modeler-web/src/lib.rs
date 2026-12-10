@@ -170,7 +170,7 @@ impl Viewport {
     /// The modes, for highlighting buttons: `{pick: "object"|"vertex"|"edge"|
     /// "face", tool: "move"|"rotate"|"scale"|null, display: "solid"|"wire"|
     /// "both", box: bool, xray: bool, grid: bool, bevel_segments: n,
-    /// can_undo: bool, can_redo: bool}`.
+    /// orientation: "world"|"local"|"view", can_undo: bool, can_redo: bool}`.
     pub fn state(&self) -> js_sys::Object {
         use modeler_core::{GizmoKind, PickMode};
         use modeler_render::DisplayMode;
@@ -208,6 +208,7 @@ impl Viewport {
         set("box", JsValue::from_bool(e.box_mode()));
         set("xray", JsValue::from_bool(e.xray()));
         set("grid", JsValue::from_bool(e.show_grid()));
+        set("orientation", JsValue::from_str(e.orientation().name()));
         set(
             "bevel_segments",
             JsValue::from_f64(e.bevel_segments() as f64),

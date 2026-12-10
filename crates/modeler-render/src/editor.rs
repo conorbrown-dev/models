@@ -12,8 +12,8 @@
 use crate::camera::OrbitCamera;
 use crate::renderer::{DisplayMode, OverlayLine, ViewportSettings};
 use modeler_core::{
-    Axis, Gizmo, GizmoKind, Handle, History, NodeId, PickMode, Scene, SelectOp, TransformSession,
-    Vec3, Visibility,
+    Axis, Frame, Gizmo, GizmoKind, Handle, History, NodeId, Orientation, PickMode, Scene, SelectOp,
+    TransformSession, TransformTarget, Vec3, Visibility,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -58,6 +58,8 @@ pub enum Action {
     },
     /// Cycle the bevel roundness through 1, 2, 4 and 8 strips.
     CycleBevelSegments,
+    /// Cycle the handles' direction: world, local (the object's own), view.
+    CycleOrientation,
     ToggleBoxMode,
     ToggleXray,
     /// Show this tool's handles, or hide them if already showing.
@@ -90,6 +92,7 @@ impl Action {
             "bevel" => Action::Bevel { wide: false },
             "bevel_wide" => Action::Bevel { wide: true },
             "cycle_bevel_segments" => Action::CycleBevelSegments,
+            "cycle_orientation" => Action::CycleOrientation,
             "toggle_box_select" => Action::ToggleBoxMode,
             "toggle_xray" => Action::ToggleXray,
             "tool_move" => Action::ToggleTool(GizmoKind::Move),
@@ -130,6 +133,7 @@ pub struct Editor {
     xray: bool,
     tool: Option<GizmoKind>,
     bevel_segments: u32,
+    orientation: Orientation,
     /// The handle under the mouse, and the one being dragged.
     hover: Option<Handle>,
     session: Option<(TransformSession, Handle)>,
@@ -161,6 +165,7 @@ impl Editor {
             xray: false,
             tool: None,
             bevel_segments: 1,
+            orientation: Orientation::World,
             hover: None,
             session: None,
             pressed: None,
@@ -231,9 +236,10 @@ impl Editor {
     /// A short description of the current modes, for a title or status line.
     pub fn status(&self) -> String {
         format!(
-            "picking {:?} - bevel x{}{}{}",
+            "picking {:?} - bevel x{} - handles {}{}{}",
             self.pick_mode,
             self.bevel_segments,
+            self.orientation.name(),
             if self.box_mode { " - box select" } else { "" },
             if self.box_mode && self.xray {
                 " (x-ray)"
@@ -257,6 +263,11 @@ impl Editor {
 
     pub fn xray(&self) -> bool {
         self.xray
+    }
+
+    /// Which way the move, rotate and scale handles point.
+    pub fn orientation(&self) -> Orientation {
+        self.orientation
     }
 
     pub fn bevel_segments(&self) -> u32 {
@@ -460,6 +471,7 @@ impl Editor {
             ("s", false) => A::Subdivide,
             ("b", false) => A::Bevel { wide: mods.shift },
             ("n", false) => A::CycleBevelSegments,
+            ("p", false) => A::CycleOrientation,
             ("q", false) => A::ToggleBoxMode,
             ("t", false) => A::ToggleXray,
             ("m", false) => A::ToggleTool(GizmoKind::Move),
@@ -536,6 +548,10 @@ impl Editor {
                     4 => 8,
                     _ => 1,
                 };
+                Ok(())
+            }
+            A::CycleOrientation => {
+                self.orientation = self.orientation.next();
                 Ok(())
             }
             A::ToggleBoxMode => {
@@ -623,12 +639,22 @@ impl Editor {
         Some(((2.0 * x / w - 1.0) as f32, (1.0 - 2.0 * y / h) as f32))
     }
 
+    /// The axes the handles point along: the drag's own while one is in
+    /// progress, otherwise what the orientation setting says.
+    fn handle_frame(&self, target: &TransformTarget) -> Frame {
+        if let Some((session, _)) = &self.session {
+            return session.frame();
+        }
+        let view = Frame::from_view(self.camera.right(), self.camera.up());
+        modeler_core::transform_frame(&self.scene, target, self.orientation, view)
+    }
+
     fn gizmo(&self) -> Option<Gizmo> {
-        let (_, pivot) = modeler_core::transform_target(&self.scene, self.pick_mode)?;
-        Some(Gizmo::new(
-            pivot,
-            self.camera.world_size_on_screen(pivot, 0.17),
-        ))
+        let (target, pivot) = modeler_core::transform_target(&self.scene, self.pick_mode)?;
+        Some(
+            Gizmo::new(pivot, self.camera.world_size_on_screen(pivot, 0.17))
+                .with_frame(self.handle_frame(&target)),
+        )
     }
 
     fn handle_at_cursor(&self) -> Option<Handle> {
@@ -661,6 +687,7 @@ impl Editor {
             kind,
             handle,
             pivot,
+            self.handle_frame(&target),
             &self.camera.view_projection(w / h),
             &ray,
             ndc,
@@ -924,6 +951,70 @@ mod tests {
     }
 
     #[test]
+    fn handle_orientation_cycles_and_changes_what_a_drag_does() {
+        let mut e = editor();
+        let id = cube_id(&e);
+        assert_eq!(e.orientation(), Orientation::World);
+        assert!(e.status().contains("handles world"));
+        // Turn the cube a bit so local and world differ.
+        let turn = modeler_core::Quat::from_axis_angle(Vec3::new(0.0, 1.0, 0.0), 0.7);
+        e.scene.get_mut(id).unwrap().transform.rotation = turn;
+        e.select_object(id, SelectOp::Replace);
+        e.key("m", NONE);
+        let x_of = |e: &Editor| {
+            let g = e.gizmo().unwrap();
+            let l = g
+                .lines(GizmoKind::Move)
+                .into_iter()
+                .find(|l| l.handle == Handle::Axis(Axis::X))
+                .unwrap();
+            (g, (l.b - l.a).normalized())
+        };
+        assert!(x_of(&e).1.approx_eq(Vec3::new(1.0, 0.0, 0.0), 1e-5));
+        // P: local. The handle now runs along the cube's own x.
+        assert!(e.key("p", NONE));
+        assert_eq!(e.orientation(), Orientation::Local);
+        assert!(e.status().contains("handles local"));
+        let own_x = turn_vector(turn, Vec3::new(1.0, 0.0, 0.0));
+        assert!(x_of(&e).1.approx_eq(own_x, 1e-4), "{:?}", x_of(&e).1);
+        // Dragging it moves the cube along that slanted direction.
+        let start = e.scene().get(id).unwrap().transform.translation;
+        let (g, _) = x_of(&e);
+        let line = g
+            .lines(GizmoKind::Move)
+            .into_iter()
+            .find(|l| l.handle == Handle::Axis(Axis::X))
+            .unwrap();
+        let grab = screen(&e, g.pivot + (line.b - g.pivot) * 0.7);
+        e.pointer_move(grab.0, grab.1, NONE);
+        e.pointer_down(grab.0, grab.1, Button::Left);
+        e.pointer_move(grab.0 + 50.0, grab.1 - 20.0, NONE);
+        // The handles stay put while dragging, even though the cube moves.
+        assert!(x_of(&e).1.approx_eq(own_x, 1e-4));
+        e.pointer_up(grab.0 + 50.0, grab.1 - 20.0, Button::Left, NONE);
+        let moved = e.scene().get(id).unwrap().transform.translation - start;
+        assert!(moved.length() > 0.05, "{moved:?}");
+        assert!(moved.normalized().dot(own_x).abs() > 0.999, "{moved:?}");
+        // P again: view. The handle's x runs along the camera's right.
+        e.key("p", NONE);
+        assert_eq!(e.orientation(), Orientation::View);
+        assert!(x_of(&e).1.approx_eq(e.camera().right(), 1e-4));
+        // And once more to get back to the world axes.
+        e.key("p", NONE);
+        assert_eq!(e.orientation(), Orientation::World);
+        assert!(x_of(&e).1.approx_eq(Vec3::new(1.0, 0.0, 0.0), 1e-5));
+    }
+
+    fn turn_vector(q: modeler_core::Quat, v: Vec3) -> Vec3 {
+        modeler_core::Transform {
+            rotation: q,
+            ..modeler_core::Transform::IDENTITY
+        }
+        .to_matrix()
+        .transform_vector(v)
+    }
+
+    #[test]
     fn tools_with_nothing_selected_explain_themselves() {
         let mut e = editor();
         for key in ["x", "l", "s", "b"] {
@@ -1090,6 +1181,7 @@ mod tests {
             "bevel",
             "bevel_wide",
             "cycle_bevel_segments",
+            "cycle_orientation",
             "toggle_box_select",
             "toggle_xray",
             "tool_move",

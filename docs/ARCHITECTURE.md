@@ -202,7 +202,15 @@ text, as predicted. Not yet run on Windows or macOS.
   position of the selected ones; an object whose parent is also selected is
   left to its parent) or on the points of selected points, edges and faces
   (corrected for the object's own position, turn and size), always about the
-  average position. Handles line up with the world axes. Ctrl snaps to
+  average position. **Orientation** (`Orientation`, key P): the handles line up
+  with the world axes, with the active object's own axes (*local*; for mesh
+  parts, the object they belong to), or with the screen (*view*: right, up,
+  toward the viewer). A `Frame` is three axes at right angles; the gizmo draws
+  along it, and a drag measures and applies along it. The frame is fixed when a
+  drag begins, so the handles do not swing round while the object turns under
+  them. Scaling along a local axis of an object stays a clean stretch of the
+  object's own size; along a world axis of a turned object it still needs a
+  shear, which is dropped. Ctrl snaps to
   quarter units, 15 degrees and tenths. The middle scale handle uses a softened
   distance ratio so grabbing it on the pivot does not jump.
 - **obj**: read and write Wavefront OBJ, the plain-text format every 3D tool opens.
@@ -328,8 +336,8 @@ browser without WebGPU gets a plain-words explanation over the empty view.
   There is no "near miss" pixel tolerance, so you cannot pick a vertex by
   clicking just outside the object's outline.
 - Highlighted edges with an end behind the camera are not drawn.
-- Gizmo handles only line up with the world axes (no local or view
-  orientation), and there are no plane handles or free move yet. Scaling a
+- Gizmo orientation is world, local or view only (no face-normal or custom
+  orientations), and there are no plane handles or free move yet. Scaling a
   turned object along a world axis would need a shear, which an object's
   position, rotation and scale cannot hold, so the shear is dropped and the
   result is approximate. A rotation ring cannot be dragged when the camera is

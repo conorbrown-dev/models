@@ -7,6 +7,7 @@
 //!   Ctrl+S / Ctrl+O           save / reopen the project file (viewer [file])
 //!   O / V / E / F              pick objects / points / edges / faces
 //!   B / N                      bevel selected edges (selected points in point mode) / cycle bevel roundness (1, 2, 4, 8)
+//!   P                          handle directions: world, the object's own, or the screen
 //!   H                          frame all   G           toggle grid
 //!   M / R / C                  move / rotate / scale handles (press again to hide);
 //!                              drag a handle, Ctrl snaps, Esc cancels
