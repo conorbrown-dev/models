@@ -24,10 +24,16 @@
 //!
 //! With more than one segment the flat strip is replaced by a row of
 //! narrower strips whose cross-section is a smooth arc. The arc starts on one
-//! face and ends on the other, and leans toward the old sharp corner, which is
-//! what makes it meet both faces without a visible kink. The corner caps stay
-//! as single faces whose outline follows the arcs, so they are slightly
-//! faceted when there are many segments.
+//! face and ends on the other, and leans toward the point where the two faces
+//! would meet, level with the arc's ends, which is what makes it meet both
+//! faces without a visible kink and keeps the arc in one flat slice.
+//!
+//! Where several rounded bevels meet, the hole left at the corner is closed
+//! with a dome instead of one big flat face: rings of quads that shrink toward
+//! the middle, each pushed out onto the best-fitting ball, and a fan of
+//! triangles on top. A fully rounded cube corner becomes an exact eighth of a
+//! ball. Holes that do not lie on a ball (flat ones, odd ones) keep the single
+//! flat face.
 
 use crate::edit::{commit_mesh_edit, EditError};
 use crate::halfedge::{HalfEdgeError, HalfEdgeMesh};
@@ -299,19 +305,25 @@ pub fn bevel_edges_rounded(
         // The profile at each end: from the point on one face to the point on
         // the other, bulging toward the old corner.
         let mut ends: Vec<Vec<u32>> = Vec::new();
-        for (end, p1, p2) in [(a, a_f1, a_f2), (b, b_f1, b_f2)] {
+        for (end, other, p1, p2) in [(a, b, a_f1, a_f2), (b, a, b_f1, b_f2)] {
             let mut row = vec![p1];
             for k in 1..segments {
                 if p1 == p2 {
                     row.push(p1);
                 } else {
                     let t = k as f32 / segments as f32;
-                    let p = arc_point(
-                        positions[p1 as usize],
-                        mesh.positions[end as usize],
-                        positions[p2 as usize],
-                        t,
-                    );
+                    let (q1, q2) = (positions[p1 as usize], positions[p2 as usize]);
+                    // The arc leans toward the point where the two faces'
+                    // flat sides, seen across the edge, would meet: on the
+                    // edge's own line, level with the arc's two ends. For
+                    // a lone edge that is the old corner itself; where
+                    // other bevels start at the corner it is further along
+                    // the edge, which keeps the arc in one flat slice and
+                    // lets neighbouring arcs meet at right angles.
+                    let start = mesh.positions[end as usize];
+                    let along = (mesh.positions[other as usize] - start).normalized();
+                    let lean = start + along * ((q1 + q2) * 0.5 - start).dot(along);
+                    let p = arc_point(q1, lean, q2, t);
                     positions.push(p);
                     row.push((positions.len() - 1) as u32);
                 }
@@ -378,8 +390,39 @@ pub fn bevel_edges_rounded(
         }
         // The hole's edges run one way; the cap runs the other.
         ring.reverse();
-        cap_faces.push(faces.len() as u32);
-        faces.push(ring);
+        // A rounded corner gets a domed patch when the outline allows it.
+        // The old corner it replaces is the nearest bevelled point.
+        let patch = if segments > 1 {
+            let n = ring.len() as f32;
+            let centre = ring
+                .iter()
+                .fold(Vec3::ZERO, |a, &i| a + positions[i as usize])
+                * (1.0 / n);
+            touched
+                .iter()
+                .map(|&t| mesh.positions[t as usize])
+                .min_by(|a, b| {
+                    (*a - centre)
+                        .length()
+                        .partial_cmp(&(*b - centre).length())
+                        .unwrap()
+                })
+                .and_then(|corner| dome_patch(&ring, &mut positions, corner))
+        } else {
+            None
+        };
+        match patch {
+            Some(patch) => {
+                for face in patch {
+                    cap_faces.push(faces.len() as u32);
+                    faces.push(face);
+                }
+            }
+            None => {
+                cap_faces.push(faces.len() as u32);
+                faces.push(ring);
+            }
+        }
     }
 
     // Drop points that no face uses any more, keeping the order of the rest.
@@ -412,6 +455,166 @@ pub fn bevel_edges_rounded(
         strip_faces,
         cap_faces,
     })
+}
+
+/// The sphere that best fits the points, as (centre, radius), or `None` when
+/// they lie flat (or in a line) and no sphere is defined.
+fn fit_sphere(points: &[Vec3], around: Vec3) -> Option<(Vec3, f32)> {
+    // Every point on the sphere satisfies one straight-line equation in the
+    // centre and one more unknown, so a least-squares solve finds them all.
+    // Working relative to `around` keeps the numbers well behaved.
+    let mut a = [[0.0f64; 5]; 4];
+    for &p in points {
+        let q = p - around;
+        let row = [
+            2.0 * q.x as f64,
+            2.0 * q.y as f64,
+            2.0 * q.z as f64,
+            1.0,
+            (q.x * q.x + q.y * q.y + q.z * q.z) as f64,
+        ];
+        for i in 0..4 {
+            for j in 0..5 {
+                a[i][j] += row[i] * row[j];
+            }
+        }
+    }
+    // Gaussian elimination with the largest available pivot.
+    for c in 0..4 {
+        let pivot = (c..4).max_by(|&i, &j| a[i][c].abs().partial_cmp(&a[j][c].abs()).unwrap())?;
+        a.swap(c, pivot);
+        if a[c][c].abs() < 1e-9 {
+            return None;
+        }
+        let pivot_row = a[c];
+        for (r, row) in a.iter_mut().enumerate() {
+            if r != c {
+                let f = row[c] / pivot_row[c];
+                for (x, &y) in row[c..].iter_mut().zip(&pivot_row[c..]) {
+                    *x -= f * y;
+                }
+            }
+        }
+    }
+    let x: Vec<f64> = (0..4).map(|i| a[i][4] / a[i][i]).collect();
+    let centre = Vec3::new(x[0] as f32, x[1] as f32, x[2] as f32);
+    let radius_sq = x[3] + x[0] * x[0] + x[1] * x[1] + x[2] * x[2];
+    if radius_sq <= 0.0 || !radius_sq.is_finite() {
+        return None;
+    }
+    Some((centre + around, radius_sq.sqrt() as f32))
+}
+
+/// A smooth dome to close a corner hole, instead of one big flat face.
+///
+/// Where several rounded bevels meet, the outline of the hole lies on a
+/// round ball (exactly so for a cube corner). The patch is a set of rings
+/// that shrink toward the middle, each ring pushed out onto that ball, with a
+/// fan of triangles at the very top. The outermost ring is the hole's own
+/// outline, so it joins the neighbouring strips with no gap.
+///
+/// Returns `None`, so the caller falls back to the single flat face, when the
+/// outline is not ball-like: it lies flat, is far from round, or the dome
+/// would sink inward instead of bulging toward the old sharp `corner`.
+fn dome_patch(ring: &[u32], positions: &mut Vec<Vec3>, corner: Vec3) -> Option<Vec<Vec<u32>>> {
+    let len = ring.len();
+    if len < 6 {
+        return None;
+    }
+    let pts: Vec<Vec3> = ring.iter().map(|&i| positions[i as usize]).collect();
+    let mid = pts.iter().fold(Vec3::ZERO, |a, &p| a + p) * (1.0 / len as f32);
+    let reach = pts.iter().map(|&p| (p - mid).length()).fold(0.0, f32::max);
+    if reach < 1e-6 {
+        return None;
+    }
+    // An outline that lies flat has no ball to fit; keep the single flat face.
+    let mut normal = Vec3::ZERO;
+    for i in 0..len {
+        normal = normal + (pts[i] - mid).cross(pts[(i + 1) % len] - mid);
+    }
+    let normal = normal.normalized();
+    let out_of_plane = pts
+        .iter()
+        .map(|&p| (p - mid).dot(normal).abs())
+        .fold(0.0, f32::max);
+    if out_of_plane < 0.05 * reach {
+        return None;
+    }
+    let (o, r) = fit_sphere(&pts, mid)?;
+    if r > 3.0 * reach || pts.iter().any(|&p| ((p - o).length() - r).abs() > 0.1 * r) {
+        return None;
+    }
+    let onto_ball = |q: Vec3| -> Vec3 {
+        let d = q - o;
+        if d.length() < 1e-9 {
+            q
+        } else {
+            o + d.normalized() * r
+        }
+    };
+    let apex = onto_ball(mid);
+    // The dome must bulge toward the old corner, and bulge enough to matter:
+    // an outline that lies flat is better closed with one flat face.
+    if (apex - mid).dot(corner - mid) <= 0.0 || (apex - mid).length() < 0.1 * reach {
+        return None;
+    }
+    // About as many rings as keeps the faces roughly square.
+    let step = (0..len)
+        .map(|i| (pts[(i + 1) % len] - pts[i]).length())
+        .sum::<f32>()
+        / len as f32;
+    let mean_reach = pts.iter().map(|&p| (p - mid).length()).sum::<f32>() / len as f32;
+    let inner = ((mean_reach / step.max(1e-9)).round() as i64 - 1).clamp(0, 16) as usize;
+
+    let mut push = |p: Vec3| -> u32 {
+        positions.push(p);
+        (positions.len() - 1) as u32
+    };
+    let mut rings: Vec<Vec<u32>> = vec![ring.to_vec()];
+    // Slide each point toward the middle across the outline's own plane,
+    // while evening out the distances, so the inner rings become rounder than
+    // the outline (a three-armed outline would otherwise leave three long
+    // lobes poking toward the top).
+    let across: Vec<Vec3> = pts
+        .iter()
+        .map(|&p| {
+            let d = p - mid;
+            d - normal * d.dot(normal)
+        })
+        .collect();
+    let mean_across = across.iter().map(|d| d.length()).sum::<f32>() / len as f32;
+    for k in 1..=inner {
+        let t = k as f32 / (inner + 1) as f32;
+        let ids = pts
+            .iter()
+            .zip(&across)
+            .map(|(&p, &d)| {
+                let len_here = d.length();
+                if len_here < 1e-9 {
+                    return push(onto_ball(p));
+                }
+                let target = len_here + (mean_across - len_here) * t;
+                let flat = mid + d * (target * (1.0 - t) / len_here);
+                // Keep the outline's own height above the plane, fading out.
+                let lift = normal * ((p - mid).dot(normal) * (1.0 - t));
+                push(onto_ball(flat + lift))
+            })
+            .collect();
+        rings.push(ids);
+    }
+    let mut out = Vec::new();
+    for w in rings.windows(2) {
+        for i in 0..len {
+            let j = (i + 1) % len;
+            out.push(vec![w[0][i], w[0][j], w[1][j], w[1][i]]);
+        }
+    }
+    let top = push(apex);
+    let last = rings.last().unwrap();
+    for i in 0..len {
+        out.push(vec![last[i], last[(i + 1) % len], top]);
+    }
+    Some(out)
 }
 
 /// Bevel every edge selected on `node`, as one undo step. The new strips
@@ -784,18 +987,89 @@ mod tests {
             let b = bevel_edges_rounded(&cube(), &all_edges(&cube()), 0.3, n).unwrap();
             let m = &b.mesh;
             assert_eq!(b.strip_faces.len(), 12 * n as usize);
-            assert_eq!(b.cap_faces.len(), 8);
             assert!(m.is_closed());
             assert_eq!(euler(m), 2);
             m.validate().unwrap();
-            // Every cap outline now follows three arcs.
-            assert!(b
-                .cap_faces
-                .iter()
-                .all(|&f| m.faces[f as usize].len() == 3 * n as usize));
+            // Each corner is a dome made of quads and a fan of triangles, not
+            // one big flat face: nothing longer than a quad.
+            assert!(b.cap_faces.len() >= 8 * 3 * n as usize);
+            assert!(b.cap_faces.iter().all(|&f| m.faces[f as usize].len() <= 4));
             let v = m.signed_volume();
             assert!(v < 8.0 && v > 8.0 - 12.0 * 0.09 * 2.0, "{v}");
         }
+    }
+
+    #[test]
+    fn rounded_cube_corners_are_a_true_ball() {
+        // A 2-wide cube, every edge rounded by w. Each corner should be an
+        // eighth of a ball of radius w, centred w in from all three faces.
+        let w = 0.3;
+        let b = bevel_edges_rounded(&cube(), &all_edges(&cube()), w, 6).unwrap();
+        let m = &b.mesh;
+        let mut points = std::collections::HashSet::new();
+        for &f in &b.cap_faces {
+            points.extend(m.faces[f as usize].iter().copied());
+        }
+        assert!(points.len() > 8 * 12, "the dome has inner points too");
+        for v in points {
+            let p = m.positions[v as usize];
+            let centre = Vec3::new(p.x.signum(), p.y.signum(), p.z.signum()) * (1.0 - w);
+            assert!(
+                ((p - centre).length() - w).abs() < 1e-3,
+                "corner point {p:?} is off the ball"
+            );
+        }
+    }
+
+    #[test]
+    fn rounded_cube_volume_matches_the_exact_shape() {
+        // The exact rounded box: a core cube, slabs on its faces, quarter
+        // cylinders on its edges and ball corners.
+        let (w, side) = (0.3f32, 2.0f32);
+        let a = side - 2.0 * w;
+        let pi = std::f32::consts::PI;
+        let exact = a * a * a + 6.0 * a * a * w + 3.0 * pi * a * w * w + 4.0 / 3.0 * pi * w * w * w;
+        let b = bevel_edges_rounded(&cube(), &all_edges(&cube()), w, 12).unwrap();
+        let v = b.mesh.signed_volume();
+        // Flat polygon corners would miss by about 0.03; the dome is within 0.01.
+        assert!((v - exact).abs() < 0.01, "{v} vs {exact}");
+    }
+
+    #[test]
+    fn domed_corners_have_no_sharp_creases() {
+        // Neighbouring faces of the corner dome turn by only a small angle.
+        let b = bevel_edges_rounded(&cube(), &all_edges(&cube()), 0.3, 8).unwrap();
+        let m = &b.mesh;
+        let cap: std::collections::HashSet<usize> =
+            b.cap_faces.iter().map(|&f| f as usize).collect();
+        let mut by_edge: HashMap<(u32, u32), usize> = HashMap::new();
+        for (fi, c) in m.faces.iter().enumerate() {
+            for i in 0..c.len() {
+                by_edge.insert((c[i], c[(i + 1) % c.len()]), fi);
+            }
+        }
+        let mut worst = 1.0f32;
+        for (&(a, z), &f1) in &by_edge {
+            let f2 = by_edge[&(z, a)];
+            if cap.contains(&f1) && cap.contains(&f2) {
+                worst = worst.min(m.face_normal(f1).dot(m.face_normal(f2)));
+            }
+        }
+        // cos of 40 degrees: far smoother than a flat cap could ever manage.
+        assert!(worst > 0.76, "sharpest turn has cosine {worst}");
+    }
+
+    #[test]
+    fn two_rounded_edges_meeting_at_a_corner_stay_valid() {
+        let b = bevel_edges_rounded(&cube(), &[(0, 1), (1, 2)], 0.25, 6).unwrap();
+        assert!(b.mesh.is_closed());
+        assert_eq!(euler(&b.mesh), 2);
+        b.mesh.validate().unwrap();
+        let boxy = cuboid(Vec3::new(2.0, 3.0, 1.0));
+        let b = bevel_edges_rounded(&boxy, &all_edges(&boxy), 0.2, 4).unwrap();
+        assert!(b.mesh.is_closed());
+        assert_eq!(euler(&b.mesh), 2);
+        b.mesh.validate().unwrap();
     }
 
     #[test]

@@ -150,8 +150,18 @@ text, as predicted. Not yet run on Windows or macOS.
   pulled toward the old sharp corner so it meets both faces without a kink
   (a true circle when the bevel is symmetric, which is checked in the tests).
   Where the arc leaves a gap against a flat neighbouring face, a thin sliver
-  face closes it; where bevelled edges meet, the corner cap simply follows the
-  arcs. One segment gives exactly the old flat bevel.
+  face closes it. The arc leans toward the point where the two faces would
+  meet, level with its own ends (for a lone edge that is the old corner; where
+  other bevels meet there it is further along the edge), so each arc stays in
+  one flat slice and neighbouring arcs meet at right angles.
+  **Corner domes:** where bevelled edges meet, the hole is closed with a dome:
+  rings of quads shrinking toward the middle, each ring pushed out onto the
+  ball that best fits the hole's outline, and a fan of triangles on top. For a
+  cube with every edge rounded this is exactly an eighth of a ball (tested:
+  all points on the ball, volume within 0.01 of the true rounded box, no sharp
+  creases). The dome is used only when the outline really is ball-like and the
+  dome bulges toward the old corner; flat or odd outlines keep one flat cap
+  face. One segment gives exactly the old flat bevel.
 - **boxselect**: drag a rectangle on screen and select what is inside, for
   objects, points, edges or faces. Points count if they land in the box, edges
   if any part passes through it, faces if their centre is inside, objects if
@@ -321,12 +331,12 @@ browser without WebGPU gets a plain-words explanation over the empty view.
 
 1. Prove the viewport inside Tauri's web view on Windows and macOS (shell is decided; see above).
 2. Pixel-tolerance picking; lasso and paint select.
-3. Bevelling vertices, and smoother corner patches for rounded bevels (the
-   caps are single faces, so they are slightly faceted).
-   (Extrude, loop cut, bevel with segments and subdivision are done.)
+3. Bevelling vertices, and domes for odd corners of rounded bevels (corners
+   that are not ball-like still get one flat cap).
+   (Extrude, loop cut, bevel with segments and corner domes, and subdivision
+   are done.)
    Subdivision could also get edge creases and a live "modifier" form that
    keeps the original mesh instead of replacing it.
 4. Renderer polish: anti-aliasing, smooth shading option, updating only
    changed objects instead of rebuilding all of them.
-5. Project file: remember the camera, and a "modified" marker with a prompt
-   before discarding unsaved work (needs the UI shell).
+5. Project file: remember the camera.
