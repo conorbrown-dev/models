@@ -6,11 +6,13 @@
 //!   Ctrl+Z / Ctrl+Shift+Z     undo / redo
 //!   Ctrl+S / Ctrl+O           save / reopen the project file (viewer [file])
 //!   O / V / E / F              pick objects / points / edges / faces
-//!   B / N                      bevel selected edges (selected points in point mode) / cycle bevel roundness (1, 2, 4, 8)
+//!   B / N                      bevel selected edges (points in point mode, face rims in face mode) / cycle bevel roundness (1, 2, 4, 8)
 //!   P                          handle directions: world, the object's own, or the screen
 //!   H                          frame all   G           toggle grid
 //!   M / R / C                  move / rotate / scale handles (press again to hide);
 //!                              drag a handle, Ctrl snaps, Esc cancels
+//!   D / W                      extrude / bevel drag tools: drag the handle on the
+//!                              selection to set the distance or width live
 //!
 //!   The viewer has no text boxes, so exact bevel numbers are given at start:
 //!     viewer [file] [--bevel-width 0.4] [--bevel-segments 5]

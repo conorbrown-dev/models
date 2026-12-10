@@ -4,7 +4,8 @@
 //! The desktop viewer and the web page both feed their raw input (pointer
 //! positions, buttons, key names) into an [`Editor`] and then draw what it
 //! says to draw. That keeps one copy of the behaviour: selecting, orbiting,
-//! box select, the move/rotate/scale handles, the mesh tools, undo and redo.
+//! box select, the move/rotate/scale handles, the mesh tools (including the
+//! extrude and bevel drag tools), undo and redo.
 //!
 //! Positions are in pixels of the drawing surface, with the origin at the top
 //! left, the same units as the size given to [`Editor::resize`].
@@ -12,8 +13,9 @@
 use crate::camera::OrbitCamera;
 use crate::renderer::{DisplayMode, OverlayLine, ViewportSettings};
 use modeler_core::{
-    Axis, Frame, Gizmo, GizmoKind, Handle, History, NodeId, Orientation, PickMode, Scene, SelectOp,
-    TransformSession, TransformTarget, Vec3, Visibility,
+    Axis, Frame, Gizmo, GizmoKind, Handle, History, MeshTool, MeshToolHandle, MeshToolSession,
+    NodeId, Orientation, PickMode, Scene, SelectOp, TransformSession, TransformTarget, Vec3,
+    Visibility,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,8 +53,9 @@ pub enum Action {
     },
     /// Smooth the active object once.
     Subdivide,
-    /// Bevel the selected edges (or, in point mode, the selected points),
-    /// narrow or wide.
+    /// Bevel the selection, narrow or wide: the selected points in point
+    /// mode, the edges round each selected face in face mode, otherwise the
+    /// selected edges.
     Bevel {
         wide: bool,
     },
@@ -64,6 +67,9 @@ pub enum Action {
     ToggleXray,
     /// Show this tool's handles, or hide them if already showing.
     ToggleTool(GizmoKind),
+    /// Turn on the extrude or bevel drag tool (or off, if it is on): a
+    /// handle on the selection that sets the amount as it is dragged.
+    ToggleMeshTool(MeshTool),
     /// Abandon a drag in progress. Reports whether there was one.
     Cancel,
 }
@@ -98,6 +104,8 @@ impl Action {
             "tool_move" => Action::ToggleTool(GizmoKind::Move),
             "tool_rotate" => Action::ToggleTool(GizmoKind::Rotate),
             "tool_scale" => Action::ToggleTool(GizmoKind::Scale),
+            "tool_extrude" => Action::ToggleMeshTool(MeshTool::Extrude),
+            "tool_bevel" => Action::ToggleMeshTool(MeshTool::Bevel),
             "cancel" => Action::Cancel,
             _ => return None,
         })
@@ -143,6 +151,12 @@ pub struct Editor {
     box_mode: bool,
     xray: bool,
     tool: Option<GizmoKind>,
+    /// The extrude or bevel drag tool, if one is on. Only one tool (this or
+    /// a move/rotate/scale handle) is on at a time.
+    mesh_tool: Option<MeshTool>,
+    /// Is the mouse over the drag tool's handle, and the drag in progress.
+    mesh_hover: bool,
+    mesh_session: Option<MeshToolSession>,
     bevel_segments: u32,
     bevel_width: f32,
     extrude_distance: f32,
@@ -178,6 +192,9 @@ impl Editor {
             box_mode: false,
             xray: false,
             tool: None,
+            mesh_tool: None,
+            mesh_hover: false,
+            mesh_session: None,
             bevel_segments: 1,
             bevel_width: DEFAULT_BEVEL_WIDTH,
             extrude_distance: DEFAULT_EXTRUDE_DISTANCE,
@@ -247,13 +264,41 @@ impl Editor {
                 .collect(),
             _ => Vec::new(),
         };
+        if let Some(handle) = self.mesh_handle() {
+            let size = self.mesh_handle_size(&handle);
+            let lit = self.mesh_hover || self.mesh_session.is_some();
+            self.settings
+                .overlay_lines
+                .extend(
+                    handle
+                        .lines(size)
+                        .into_iter()
+                        .map(|(a, b, width_px)| OverlayLine {
+                            a: [a.x, a.y, a.z],
+                            b: [b.x, b.y, b.z],
+                            color: mesh_tool_color(handle.tool, lit),
+                            width_px,
+                        }),
+                );
+        }
         &self.settings
     }
 
     /// A short description of the current modes, for a title or status line.
     pub fn status(&self) -> String {
+        let dragging = match &self.mesh_session {
+            Some(s) => format!(
+                "{} {:.3} - ",
+                match s.tool() {
+                    MeshTool::Extrude => "extruding",
+                    MeshTool::Bevel => "bevelling",
+                },
+                s.amount()
+            ),
+            None => String::new(),
+        };
         format!(
-            "picking {:?} - extrude {} - cuts {} - bevel x{} width {} - handles {}{}{}",
+            "{dragging}picking {:?} - extrude {} - cuts {} - bevel x{} width {} - handles {}{}{}",
             self.pick_mode,
             self.extrude_distance,
             self.loop_cuts,
@@ -275,6 +320,11 @@ impl Editor {
 
     pub fn tool(&self) -> Option<GizmoKind> {
         self.tool
+    }
+
+    /// The extrude or bevel drag tool, if one is on.
+    pub fn mesh_tool(&self) -> Option<MeshTool> {
+        self.mesh_tool
     }
 
     pub fn box_mode(&self) -> bool {
@@ -406,6 +456,7 @@ impl Editor {
     pub fn is_dirty(&self) -> bool {
         self.force_dirty
             || self.session.is_some()
+            || self.mesh_session.is_some()
             || self.history.content_state() != self.saved_state
     }
 
@@ -523,7 +574,9 @@ impl Editor {
         self.saved_state = 0;
         self.force_dirty = false;
         self.session = None;
+        self.mesh_session = None;
         self.hover = None;
+        self.mesh_hover = false;
         self.settings.selection_rect = None;
         self.scene_changed();
     }
@@ -542,11 +595,25 @@ impl Editor {
             }
             return;
         }
+        if self.mesh_session.is_some() {
+            if let Some(ray) = self.ray_at_cursor() {
+                if let Some(session) = &mut self.mesh_session {
+                    if session.update(&mut self.scene, &ray, mods.ctrl) {
+                        self.scene_changed();
+                    }
+                }
+            }
+            // The status line shows the amount as it changes.
+            self.redraw = true;
+            return;
+        }
         let Some(button) = self.pressed else {
             // Not dragging: light up the handle under the mouse.
             let hover = self.handle_at_cursor();
-            if hover != self.hover {
+            let mesh_hover = self.mesh_handle_at_cursor();
+            if hover != self.hover || mesh_hover != self.mesh_hover {
                 self.hover = hover;
+                self.mesh_hover = mesh_hover;
                 self.redraw = true;
             }
             return;
@@ -579,7 +646,7 @@ impl Editor {
         self.cursor = (x, y);
         self.pressed = Some(button);
         self.press_at = self.cursor;
-        if button == Button::Left && self.begin_gizmo_drag() {
+        if button == Button::Left && (self.begin_gizmo_drag() || self.begin_mesh_drag()) {
             self.redraw = true;
         }
     }
@@ -589,6 +656,30 @@ impl Editor {
         self.pressed = None;
         if let Some((session, _)) = self.session.take() {
             let _ = session.finish(&mut self.scene, &mut self.history);
+            self.scene_changed();
+            return;
+        }
+        if let Some(session) = self.mesh_session.take() {
+            let tool = session.tool();
+            match session.finish(&mut self.scene, &mut self.history) {
+                // The dragged amount becomes the typed one, so X and B (and
+                // the number boxes) carry on from it.
+                Ok(amount) if amount != 0.0 => match tool {
+                    MeshTool::Extrude => self.extrude_distance = amount.abs(),
+                    MeshTool::Bevel => self.bevel_width = amount,
+                },
+                Ok(_) => {}
+                Err(e) => {
+                    self.message = Some(format!(
+                        "{}: {e}",
+                        match tool {
+                            MeshTool::Extrude => "extrude",
+                            MeshTool::Bevel => "bevel",
+                        }
+                    ))
+                }
+            }
+            self.mesh_hover = self.mesh_handle_at_cursor();
             self.scene_changed();
             return;
         }
@@ -642,6 +733,8 @@ impl Editor {
             ("m", false) => A::ToggleTool(GizmoKind::Move),
             ("r", false) => A::ToggleTool(GizmoKind::Rotate),
             ("c", false) => A::ToggleTool(GizmoKind::Scale),
+            ("d", false) => A::ToggleMeshTool(MeshTool::Extrude),
+            ("w", false) => A::ToggleMeshTool(MeshTool::Bevel),
             ("escape", _) => A::Cancel,
             _ => return false,
         };
@@ -696,8 +789,9 @@ impl Editor {
             A::Subdivide => self.with_active("subdivide", |s, h, node| {
                 modeler_core::subdivide_node(s, h, node, 1)
             }),
-            // In point mode the bevel cuts the selected corners off; in the
-            // other modes it rounds the selected edges.
+            // In point mode the bevel cuts the selected corners off; in face
+            // mode it rounds the rim of each selected face; otherwise it
+            // rounds the selected edges.
             A::Bevel { wide } if self.pick_mode == PickMode::Vertex => {
                 let (width, segments) = (
                     self.bevel_width * if wide { 2.0 } else { 1.0 },
@@ -705,6 +799,15 @@ impl Editor {
                 );
                 self.with_active("bevel points", move |s, h, node| {
                     modeler_core::bevel_selected_vertices(s, h, node, width, segments).map(|_| ())
+                })
+            }
+            A::Bevel { wide } if self.pick_mode == PickMode::Face => {
+                let (width, segments) = (
+                    self.bevel_width * if wide { 2.0 } else { 1.0 },
+                    self.bevel_segments,
+                );
+                self.with_active("bevel faces", move |s, h, node| {
+                    modeler_core::bevel_selected_faces(s, h, node, width, segments).map(|_| ())
                 })
             }
             A::Bevel { wide } => {
@@ -743,10 +846,28 @@ impl Editor {
                 } else {
                     Some(kind)
                 };
+                self.mesh_tool = None;
                 self.hover = None;
+                self.mesh_hover = false;
+                Ok(())
+            }
+            A::ToggleMeshTool(kind) => {
+                self.mesh_tool = if self.mesh_tool == Some(kind) {
+                    None
+                } else {
+                    Some(kind)
+                };
+                self.tool = None;
+                self.hover = None;
+                self.mesh_hover = false;
                 Ok(())
             }
             A::Cancel => {
+                if let Some(session) = self.mesh_session.take() {
+                    session.cancel(&mut self.scene);
+                    self.scene_changed();
+                    return true;
+                }
                 return match self.session.take() {
                     Some((session, _)) => {
                         session.cancel(&mut self.scene);
@@ -871,6 +992,63 @@ impl Editor {
         self.session.is_some()
     }
 
+    /// The drag tool's handle: where the drag in progress began, or where
+    /// the current selection puts it.
+    fn mesh_handle(&self) -> Option<MeshToolHandle> {
+        if let Some(session) = &self.mesh_session {
+            return Some(session.handle());
+        }
+        MeshToolHandle::find(
+            &self.scene,
+            self.mesh_tool?,
+            self.pick_mode,
+            self.camera.right(),
+        )
+    }
+
+    /// How long to draw the handle so it looks the same size at any distance.
+    fn mesh_handle_size(&self, handle: &MeshToolHandle) -> f32 {
+        self.camera.world_size_on_screen(handle.origin, 0.17)
+    }
+
+    fn mesh_handle_at_cursor(&self) -> bool {
+        if self.mesh_tool.is_none() {
+            return false;
+        }
+        let Some(handle) = self.mesh_handle() else {
+            return false;
+        };
+        let (w, h) = self.viewport_f32();
+        handle.hit(
+            self.mesh_handle_size(&handle),
+            &self.camera.view_projection(w / h),
+            (w, h),
+            (self.cursor.0 as f32, self.cursor.1 as f32),
+            HANDLE_REACH,
+        )
+    }
+
+    fn begin_mesh_drag(&mut self) -> bool {
+        let Some(tool) = self.mesh_tool else {
+            return false;
+        };
+        if !self.mesh_handle_at_cursor() {
+            return false;
+        }
+        let Some(ray) = self.ray_at_cursor() else {
+            return false;
+        };
+        self.mesh_session = MeshToolSession::begin(
+            &self.scene,
+            tool,
+            self.pick_mode,
+            self.bevel_segments,
+            self.camera.right(),
+            &ray,
+        );
+        self.mesh_session.is_some()
+    }
+
     fn click(&mut self, mods: Modifiers) {
         let Some(ray) = self.ray_at_cursor() else {
             return;
@@ -916,6 +1094,19 @@ impl Editor {
             visibility,
         );
         self.scene_changed();
+    }
+}
+
+/// Cyan for the extrude handle, orange for the bevel handle, both well away
+/// from the violet selection; yellow while it is under the mouse or being
+/// dragged, like the other handles.
+fn mesh_tool_color(tool: MeshTool, lit: bool) -> [f32; 4] {
+    if lit {
+        return [1.0, 0.9, 0.25, 1.0];
+    }
+    match tool {
+        MeshTool::Extrude => [0.25, 0.85, 0.95, 1.0],
+        MeshTool::Bevel => [1.0, 0.55, 0.15, 1.0],
     }
 }
 
@@ -1159,6 +1350,174 @@ mod tests {
         e.key("b", NONE);
         assert!(e.take_message().is_some(), "no edges are selected");
         assert_eq!(cube_faces(&e), 6);
+    }
+
+    /// Select the cube's top face by clicking it in face mode.
+    fn click_top_face(e: &mut Editor) -> u32 {
+        e.key("f", NONE);
+        let at = screen(e, Vec3::new(-3.6, 1.6, 0.0));
+        click(e, at, NONE);
+        let faces: Vec<u32> = e
+            .scene()
+            .selection()
+            .elements()
+            .filter_map(|el| match el.kind {
+                modeler_core::ElementKind::Face(f) => Some(f),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(faces.len(), 1, "the click picked one face");
+        faces[0]
+    }
+
+    fn selected_faces(e: &Editor) -> Vec<u32> {
+        e.scene()
+            .selection()
+            .elements()
+            .filter_map(|el| match el.kind {
+                modeler_core::ElementKind::Face(f) => Some(f),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn b_in_face_mode_bevels_the_selected_face() {
+        let mut e = editor();
+        let top = click_top_face(&mut e);
+        assert!(e.key("b", NONE));
+        assert_eq!(e.take_message(), None, "B must see the selected face");
+        // A strip along each of the face's four edges.
+        assert_eq!(cube_faces(&e), 6 + 4);
+        // The face stays selected, smaller now, ready to extrude.
+        assert_eq!(selected_faces(&e), vec![top]);
+        assert!(e.key("x", NONE));
+        assert_eq!(e.take_message(), None);
+        assert_eq!(cube_faces(&e), 6 + 4 + 4);
+        e.key("z", CTRL);
+        e.key("z", CTRL);
+        assert_eq!(cube_faces(&e), 6);
+        // In object mode there is no part to bevel, and the message says
+        // what is missing instead of blaming faces.
+        e.key("o", NONE);
+        e.select_object(cube_id(&e), SelectOp::Replace);
+        e.key("b", NONE);
+        let said = e.take_message().unwrap();
+        assert!(said.contains("no edges selected"), "{said}");
+        e.key("v", NONE);
+        e.key("b", NONE);
+        let said = e.take_message().unwrap();
+        assert!(said.contains("no points selected"), "{said}");
+    }
+
+    /// Grab the drag tool's handle 70% of the way along and move the mouse
+    /// by (dx, dy) pixels, leaving the button down.
+    fn grab_mesh_handle(e: &mut Editor, dx: f64, dy: f64) -> (f64, f64) {
+        let handle = e.mesh_handle().expect("the tool has a handle");
+        let size = e.mesh_handle_size(&handle);
+        let grab = screen(e, handle.origin + handle.direction * (size * 0.7));
+        e.pointer_move(grab.0, grab.1, NONE);
+        assert!(e.mesh_hover, "the handle lights up under the mouse");
+        e.pointer_down(grab.0, grab.1, Button::Left);
+        assert!(e.mesh_session.is_some());
+        e.pointer_move(grab.0 + dx, grab.1 + dy, NONE);
+        (grab.0 + dx, grab.1 + dy)
+    }
+
+    #[test]
+    fn the_extrude_tool_pulls_faces_out_by_dragging() {
+        let mut e = editor();
+        let id = cube_id(&e);
+        let top = click_top_face(&mut e);
+        assert!(e.key("d", NONE));
+        assert_eq!(e.mesh_tool(), Some(MeshTool::Extrude));
+        assert!(!e.frame_settings().overlay_lines.is_empty());
+        let camera = e.camera().eye();
+        // Drag the arrow upward on screen.
+        let end = grab_mesh_handle(&mut e, 0.0, -80.0);
+        assert_eq!(cube_faces(&e), 10, "the extrude shows while dragging");
+        assert!(e.status().starts_with("extruding"), "{}", e.status());
+        assert!(e.is_dirty());
+        e.pointer_up(end.0, end.1, Button::Left, NONE);
+        assert_eq!(e.take_message(), None);
+        assert_eq!(cube_faces(&e), 10);
+        assert!(e.camera().eye().approx_eq(camera, 1e-6), "no orbit");
+        // The cap is still selected and has risen by the dragged distance,
+        // which is now the extrude distance X uses.
+        assert_eq!(selected_faces(&e), vec![top]);
+        let mesh = e.scene().get(id).unwrap().mesh.clone().unwrap();
+        let cap_y = mesh.faces[top as usize]
+            .iter()
+            .map(|&v| mesh.positions[v as usize].y)
+            .fold(f32::MIN, f32::max);
+        let distance = e.extrude_distance();
+        assert!(distance > 0.05, "{distance}");
+        assert!(
+            (cap_y - (0.8 + distance)).abs() < 1e-3,
+            "{cap_y} {distance}"
+        );
+        // One undo step.
+        e.key("z", CTRL);
+        assert_eq!(cube_faces(&e), 6);
+        // The same key turns the tool off; the move tool replaces it.
+        e.key("d", NONE);
+        assert_eq!(e.mesh_tool(), None);
+        e.key("d", NONE);
+        e.key("m", NONE);
+        assert_eq!((e.mesh_tool(), e.tool()), (None, Some(GizmoKind::Move)));
+        e.key("w", NONE);
+        assert_eq!((e.mesh_tool(), e.tool()), (Some(MeshTool::Bevel), None));
+    }
+
+    #[test]
+    fn the_bevel_tool_widens_by_dragging_and_escape_cancels() {
+        let mut e = editor();
+        let top = click_top_face(&mut e);
+        assert!(e.key("w", NONE));
+        let end = grab_mesh_handle(&mut e, 40.0, 0.0);
+        let during = cube_faces(&e);
+        assert!(during > 6, "{during}");
+        assert!(e.status().starts_with("bevelling"), "{}", e.status());
+        // Escape puts it all back and the release does nothing more.
+        assert!(e.key("Escape", NONE));
+        assert_eq!(cube_faces(&e), 6);
+        assert_eq!(selected_faces(&e), vec![top]);
+        e.pointer_up(end.0, end.1, Button::Left, NONE);
+        assert_eq!(cube_faces(&e), 6);
+        assert!(!e.is_dirty());
+        // A finished drag keeps the bevel and its width.
+        let end = grab_mesh_handle(&mut e, 40.0, 0.0);
+        e.pointer_up(end.0, end.1, Button::Left, NONE);
+        assert_eq!(e.take_message(), None);
+        assert_eq!(cube_faces(&e), 6 + 4);
+        assert_ne!(e.bevel_width(), DEFAULT_BEVEL_WIDTH);
+        assert!(e.bevel_width() > 0.0 && e.bevel_width() < 1.0);
+        e.key("z", CTRL);
+        assert_eq!(cube_faces(&e), 6);
+        // In edge mode the same tool bevels the selected edge.
+        select_element(&mut e, modeler_core::ElementKind::edge(0, 1));
+        e.key("e", NONE);
+        let end = grab_mesh_handle(&mut e, 30.0, 0.0);
+        e.pointer_up(end.0, end.1, Button::Left, NONE);
+        assert_eq!(cube_faces(&e), 7);
+    }
+
+    #[test]
+    fn drag_tools_show_no_handle_without_something_to_work_on() {
+        let mut e = editor();
+        e.key("d", NONE);
+        assert!(e.frame_settings().overlay_lines.is_empty());
+        // An object alone has no faces selected to extrude.
+        e.select_object(cube_id(&e), SelectOp::Replace);
+        assert!(e.frame_settings().overlay_lines.is_empty());
+        e.key("w", NONE);
+        assert!(e.frame_settings().overlay_lines.is_empty());
+        // Away from the handle a drag still turns the view.
+        let before = e.camera().eye();
+        e.pointer_down(500.0, 350.0, Button::Left);
+        e.pointer_move(560.0, 350.0, NONE);
+        e.pointer_up(560.0, 350.0, Button::Left, NONE);
+        assert!(!e.camera().eye().approx_eq(before, 1e-4));
     }
 
     #[test]
@@ -1596,6 +1955,8 @@ mod tests {
             "tool_move",
             "tool_rotate",
             "tool_scale",
+            "tool_extrude",
+            "tool_bevel",
             "cancel",
         ];
         for name in names {

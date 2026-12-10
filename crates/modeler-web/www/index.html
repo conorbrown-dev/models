@@ -124,6 +124,9 @@
       <button data-action="tool_rotate" data-tool="rotate" title="R">Rotate</button>
       <button data-action="tool_scale" data-tool="scale" title="C">Scale</button>
       <button data-action="cycle_orientation" id="orientation" title="P: which way the handles point (world, the object's own, or the screen)">Axes: world</button></div>
+    <div class="group"><span>Tools</span>
+      <button data-action="tool_extrude" data-tool="extrude" title="D: drag the arrow on the selected faces to extrude them (back past the start pushes in; Ctrl snaps; Esc cancels)">Extrude</button>
+      <button data-action="tool_bevel" data-tool="bevel" title="W: drag the handle on the selection to bevel it, wider as you drag (points, edges or face rims, by pick mode; Ctrl snaps; Esc cancels)">Bevel</button></div>
     <div class="group"><span>Mesh</span>
       <button data-action="extrude" title="X (Shift+X inward)">Extrude</button>
       <input id="extrude-distance" class="num" type="number" min="0.001" step="0.1" value="0.5"
@@ -132,7 +135,7 @@
       <input id="loop-cuts" class="num" type="number" min="1" max="32" step="1" value="1"
              title="How many cuts (Shift+L makes twice as many)">
       <button data-action="subdivide" title="S">Smooth</button>
-      <button data-action="bevel" title="B (Shift+B wider): rounds edges; in point mode cuts corners off">Bevel</button>
+      <button data-action="bevel" title="B (Shift+B wider): rounds edges; in point mode cuts corners off; in face mode rounds the rim of each face">Bevel</button>
       <label title="How far the bevel cuts in, in the object's own units (Shift+B uses double)">Width
         <input id="bevel-width" type="number" min="0.001" step="0.05" value="0.15"></label>
       <label title="1 is flat; more is rounder (N steps through 1, 2, 4, 8)">Segments

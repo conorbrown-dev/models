@@ -105,7 +105,7 @@ pub fn bevel_edges_rounded(
         return Err(EditError::TooLarge);
     }
     if edges.is_empty() {
-        return Err(EditError::NothingSelected);
+        return Err(EditError::NoEdgesSelected);
     }
     if width.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) || !width.is_finite() {
         return Err(EditError::InvalidWidth);
@@ -655,6 +655,211 @@ pub fn bevel_selected_edges(
     Ok(bevel)
 }
 
+/// Bevel every edge of the given faces: the faces shrink by `width` and a
+/// strip (or a rounded row of strips) runs round each one. Where two chosen
+/// faces meet, the edge between them is bevelled too.
+///
+/// Faces keep their numbers, so the chosen faces are still the same faces
+/// afterwards, now smaller.
+pub fn bevel_faces_rounded(
+    mesh: &Mesh,
+    faces: &[u32],
+    width: f32,
+    segments: u32,
+) -> Result<Bevel, EditError> {
+    if faces.is_empty() {
+        return Err(EditError::NothingSelected);
+    }
+    let mut seen = HashSet::new();
+    let mut edges = Vec::new();
+    for &f in faces {
+        let corners = mesh
+            .faces
+            .get(f as usize)
+            .ok_or(EditError::FaceOutOfRange(f))?;
+        for i in 0..corners.len() {
+            let (a, b) = (corners[i], corners[(i + 1) % corners.len()]);
+            if seen.insert(key(a, b)) {
+                edges.push((a, b));
+            }
+        }
+    }
+    bevel_edges_rounded(mesh, &edges, width, segments)
+}
+
+/// Bevel the edges of every face selected on `node`, as one undo step. The
+/// same faces stay selected afterwards (smaller now), so they can be
+/// extruded or bevelled again straight away.
+pub fn bevel_selected_faces(
+    scene: &mut Scene,
+    history: &mut History,
+    node: NodeId,
+    width: f32,
+    segments: u32,
+) -> Result<Bevel, EditError> {
+    let before = scene
+        .get(node)
+        .ok_or(EditError::Scene(SceneError::NoSuchNode(node)))?
+        .mesh
+        .clone()
+        .ok_or(EditError::Scene(SceneError::NoMesh(node)))?;
+    let faces: Vec<u32> = scene
+        .selection()
+        .elements()
+        .filter(|e| e.node == node)
+        .filter_map(|e| match e.kind {
+            ElementKind::Face(f) => Some(f),
+            _ => None,
+        })
+        .collect();
+    let bevel = bevel_faces_rounded(&before, &faces, width, segments)?;
+    let kinds: Vec<ElementKind> = faces.iter().map(|&f| ElementKind::Face(f)).collect();
+    commit_mesh_edit(scene, history, node, before, bevel.mesh.clone(), &kinds)?;
+    Ok(bevel)
+}
+
+#[cfg(test)]
+mod face_tests {
+    use super::*;
+    use crate::history::Command;
+    use crate::primitives::{cuboid, plane};
+    use crate::scene::Node;
+    use crate::selection::{Element, SelectOp};
+
+    fn cube() -> Mesh {
+        cuboid(Vec3::new(2.0, 2.0, 2.0))
+    }
+
+    /// The face of the cube whose normal points straight up.
+    fn top(m: &Mesh) -> u32 {
+        (0..m.faces.len())
+            .find(|&f| m.face_normal(f).y > 0.99)
+            .unwrap() as u32
+    }
+
+    fn centre(m: &Mesh, f: u32) -> Vec3 {
+        let c = &m.faces[f as usize];
+        c.iter()
+            .fold(Vec3::ZERO, |a, &v| a + m.positions[v as usize])
+            * (1.0 / c.len() as f32)
+    }
+
+    #[test]
+    fn bevelling_a_face_shrinks_it_and_rounds_its_rim() {
+        let c = cube();
+        let t = top(&c);
+        let b = bevel_faces_rounded(&c, &[t], 0.2, 1).unwrap();
+        // One strip along each of the four rim edges.
+        assert_eq!(b.strip_faces.len(), 4);
+        assert!(b.mesh.is_closed());
+        assert_eq!(
+            HalfEdgeMesh::from_mesh(&b.mesh)
+                .unwrap()
+                .euler_characteristic(),
+            2
+        );
+        // The top face keeps its number, stays flat on top and is now
+        // 2 - 2 * 0.2 wide on each side.
+        let shrunk = &b.mesh.faces[t as usize];
+        assert_eq!(shrunk.len(), 4);
+        for &v in shrunk {
+            let p = b.mesh.positions[v as usize];
+            assert!((p.y - 1.0).abs() < 1e-4, "{p:?}");
+            assert!((p.x.abs() - 0.8).abs() < 1e-4, "{p:?}");
+            assert!((p.z.abs() - 0.8).abs() < 1e-4, "{p:?}");
+        }
+        assert!(centre(&b.mesh, t).approx_eq(Vec3::new(0.0, 1.0, 0.0), 1e-4));
+        // The volume shrinks a little, never grows.
+        assert!(b.mesh.signed_volume() < c.signed_volume());
+        assert!(b.mesh.signed_volume() > c.signed_volume() * 0.9);
+    }
+
+    #[test]
+    fn rounded_face_bevel_and_shared_edges() {
+        let c = cube();
+        let t = top(&c);
+        let rounded = bevel_faces_rounded(&c, &[t], 0.2, 4).unwrap();
+        assert_eq!(rounded.strip_faces.len(), 16);
+        assert!(rounded.mesh.is_closed());
+        // Two neighbouring faces: the edge between them is bevelled as well,
+        // so seven edges in all. Repeating a face changes nothing.
+        let side = (0..c.faces.len())
+            .find(|&f| c.face_normal(f).x > 0.99)
+            .unwrap() as u32;
+        let both = bevel_faces_rounded(&c, &[t, side, t], 0.2, 1).unwrap();
+        assert_eq!(both.strip_faces.len(), 7);
+        assert!(both.mesh.is_closed());
+    }
+
+    #[test]
+    fn face_bevel_errors() {
+        let c = cube();
+        assert_eq!(
+            bevel_faces_rounded(&c, &[], 0.2, 1).unwrap_err(),
+            EditError::NothingSelected
+        );
+        assert_eq!(
+            bevel_faces_rounded(&c, &[6], 0.2, 1).unwrap_err(),
+            EditError::FaceOutOfRange(6)
+        );
+        assert_eq!(
+            bevel_faces_rounded(&c, &[0], 5.0, 1).unwrap_err(),
+            EditError::WidthTooLarge
+        );
+        // A lone sheet has open borders all round.
+        assert!(matches!(
+            bevel_faces_rounded(&plane(2.0, 2.0), &[0], 0.2, 1).unwrap_err(),
+            EditError::BoundaryEdge(..)
+        ));
+    }
+
+    #[test]
+    fn bevel_selected_faces_is_one_undo_step_and_keeps_the_face_selected() {
+        let mut scene = Scene::new();
+        let mut history = History::new();
+        let id = scene.allocate_id();
+        history
+            .execute(
+                &mut scene,
+                Command::AddNode(Node {
+                    id,
+                    name: "cube".into(),
+                    parent: None,
+                    transform: crate::math::Transform::IDENTITY,
+                    mesh: Some(cube()),
+                }),
+            )
+            .unwrap();
+        let t = top(&cube());
+        let sel = scene
+            .selection()
+            .with_node(id, SelectOp::Replace)
+            .with_element(
+                Element {
+                    node: id,
+                    kind: ElementKind::Face(t),
+                },
+                SelectOp::Add,
+            );
+        history.select(&mut scene, sel).unwrap();
+        let before = scene.get(id).unwrap().mesh.clone().unwrap();
+        bevel_selected_faces(&mut scene, &mut history, id, 0.2, 1).unwrap();
+        let after = scene.get(id).unwrap().mesh.clone().unwrap();
+        assert!(after.faces.len() > before.faces.len());
+        let kinds: Vec<ElementKind> = scene.selection().elements().map(|e| e.kind).collect();
+        assert_eq!(kinds, vec![ElementKind::Face(t)]);
+        history.undo(&mut scene).unwrap();
+        assert_eq!(scene.get(id).unwrap().mesh.as_ref(), Some(&before));
+        // With no face selected it says so and changes nothing.
+        history.undo(&mut scene).unwrap();
+        assert_eq!(
+            bevel_selected_faces(&mut scene, &mut history, id, 0.2, 1).unwrap_err(),
+            EditError::NothingSelected
+        );
+        assert_eq!(scene.get(id).unwrap().mesh.as_ref(), Some(&before));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -815,7 +1020,7 @@ mod tests {
         let c = cube();
         assert_eq!(
             bevel_edges(&c, &[], 0.1).unwrap_err(),
-            EditError::NothingSelected
+            EditError::NoEdgesSelected
         );
         for w in [0.0, -1.0, f32::NAN, f32::INFINITY] {
             assert_eq!(
