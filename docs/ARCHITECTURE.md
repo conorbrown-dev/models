@@ -229,7 +229,7 @@ text, as predicted. Not yet run on Windows or macOS.
 - **mesh_tool**: extrude and bevel as drag tools (keys D and W, or the Extrude
   and Bevel buttons under Tools). A handle sits on the active object's
   selection: extrude's is a cyan arrow along the direction the faces will be
-  pushed, bevel's a pink bar along the screen's right. Dragging it is a
+  pushed, bevel's an orange bar along the screen's right. Dragging it is a
   session like the transform drags: each mouse move redoes the edit on the
   remembered original with the new amount, so the result shows live and never
   drifts; dragging back past the start extrudes inward, while a bevel stops at

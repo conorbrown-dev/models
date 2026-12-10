@@ -1097,15 +1097,16 @@ impl Editor {
     }
 }
 
-/// Cyan for the extrude handle, pink for the bevel handle; yellow while it
-/// is under the mouse or being dragged, like the other handles.
+/// Cyan for the extrude handle, orange for the bevel handle, both well away
+/// from the violet selection; yellow while it is under the mouse or being
+/// dragged, like the other handles.
 fn mesh_tool_color(tool: MeshTool, lit: bool) -> [f32; 4] {
     if lit {
         return [1.0, 0.9, 0.25, 1.0];
     }
     match tool {
         MeshTool::Extrude => [0.25, 0.85, 0.95, 1.0],
-        MeshTool::Bevel => [0.95, 0.45, 0.8, 1.0],
+        MeshTool::Bevel => [1.0, 0.55, 0.15, 1.0],
     }
 }
 
