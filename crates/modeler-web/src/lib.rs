@@ -217,6 +217,22 @@ impl Viewport {
         o
     }
 
+    /// Is there work that has not been saved? Selecting does not count.
+    pub fn is_dirty(&self) -> bool {
+        self.editor.is_dirty()
+    }
+
+    /// Call after the project was written out successfully.
+    pub fn mark_saved(&mut self) {
+        self.editor.mark_saved();
+    }
+
+    /// Call for work that did not come from a saved file (a restored
+    /// autosave), so it still counts as unsaved.
+    pub fn mark_modified(&mut self) {
+        self.editor.mark_modified();
+    }
+
     pub fn can_undo(&self) -> bool {
         self.editor.can_undo()
     }

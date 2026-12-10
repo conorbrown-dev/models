@@ -66,6 +66,14 @@ const snap = async (page, name) => {
 
   const { browser, page } = await launch(base);
   const box = await page.locator('#view').boundingBox();
+  // Confirmation boxes are recorded and accepted, unless a check says to refuse.
+  const asked = []; let refuse = false;
+  let leaving = 'accept'; const leaveLog = [];
+  page.on('dialog', d => {
+    if (d.type() === 'confirm') { asked.push(d.message()); refuse ? d.dismiss() : d.accept(); }
+    else if (d.type() === 'beforeunload') { leaveLog.push(d.type()); leaving === 'stay' ? d.dismiss() : d.accept(); }
+  });
+  const title = () => page.title();
   const click = (x, y, o = {}) => page.mouse.click(box.x + x, box.y + y, o);
   const active = () => page.$$eval('#outline li.active', l => l.map(x => x.textContent));
   const toast = () => page.$eval('#toast', t => t.style.display === 'none' ? '' : t.textContent);
@@ -77,11 +85,14 @@ const snap = async (page, name) => {
   await page.waitForTimeout(100);
   assert.match(await toast(), /nothing is selected/);
 
+  assert.strictEqual(await title(), 'untitled.modeler - Modeler', 'a fresh scene is clean');
+
   // Click selects an object.
   await click(372, 325);
   await page.waitForTimeout(100);
   assert.deepStrictEqual(await active(), ['cube']);
   assert.ok(await page.$eval('[data-action=undo]', b => !b.disabled), 'selection is undoable');
+  assert.strictEqual(await title(), 'untitled.modeler - Modeler', 'selecting is not an unsaved change');
 
   // Face mode, click the top face, extrude.
   await page.click('[data-pick=face]');
@@ -90,15 +101,28 @@ const snap = async (page, name) => {
   await page.waitForTimeout(100);
   assert.doesNotMatch(await toast(), /extrude/, 'extrude should work: ' + await toast());
   await snap(page, 'extruded.png');
+  assert.strictEqual(await title(), '\u2022 untitled.modeler - Modeler', 'extruding is an unsaved change');
   const extruded = await page.evaluate(() => vp.project_text());
   assert.ok(extruded.includes('"faces"'));
 
   // Undo / redo from the keyboard.
   await page.keyboard.press('Control+z');
+  await page.waitForTimeout(100);
+  assert.strictEqual(await title(), 'untitled.modeler - Modeler', 'undo back to the start is clean again');
   const undone = await page.evaluate(() => vp.project_text());
   assert.notStrictEqual(undone, extruded);
   await page.keyboard.press('Control+Shift+z');
   assert.strictEqual(await page.evaluate(() => vp.project_text()), extruded);
+  await page.waitForTimeout(100);
+  assert.strictEqual(await title(), '\u2022 untitled.modeler - Modeler');
+
+  // Closing the tab with unsaved work asks first; the page survives a "stay".
+  leaving = 'stay';
+  await page.close({ runBeforeUnload: true });
+  for (let i = 0; i < 50 && !leaveLog.length; i++) await new Promise(r => setTimeout(r, 50));
+  assert.deepStrictEqual(leaveLog, ['beforeunload']);
+  assert.ok(!page.isClosed(), 'dismissing the prompt keeps the page');
+  leaving = 'accept';
 
   // Key shortcuts reach the editor, and the button highlight follows.
   await page.keyboard.press('e');
@@ -122,9 +146,21 @@ const snap = async (page, name) => {
   await download.saveAs(path.join(out, 'saved.modeler'));
   const saved = fs.readFileSync(path.join(out, 'saved.modeler'), 'utf8');
   assert.strictEqual(saved, extruded);
+  await page.waitForTimeout(150);
+  assert.strictEqual(await title(), 'untitled.modeler - Modeler', 'saving makes it clean');
+  assert.ok(await page.$eval('#restore', b => b.hidden), 'no stale autosave offered after saving');
 
-  // Change something, then open the saved file: the scene comes back.
+  // Change something. Opening a file now asks first; refusing keeps the work.
   await page.click('[data-action=subdivide]');
+  const changedAgain = await page.evaluate(() => vp.project_text());
+  refuse = true;
+  await page.click('[data-cmd=open]');
+  await page.waitForTimeout(300);
+  assert.strictEqual(asked.length, 1, 'asked before discarding');
+  assert.match(asked[0], /unsaved/i);
+  assert.strictEqual(await page.evaluate(() => vp.project_text()), changedAgain, 'refusing keeps the changes');
+  refuse = false;
+  // Agreeing goes ahead: open the saved file and the scene comes back.
   assert.notStrictEqual(await page.evaluate(() => vp.project_text()), extruded);
   const [chooser] = await Promise.all([page.waitForEvent('filechooser'), page.keyboard.press('Control+o')]);
   await chooser.setFiles(path.join(out, 'saved.modeler'));
@@ -132,6 +168,7 @@ const snap = async (page, name) => {
   await page.waitForTimeout(150);
   assert.deepStrictEqual(await active(), [], 'a loaded project starts with no selection');
   assert.ok(await page.$eval('[data-action=undo]', b => b.disabled), 'and no undo history');
+  assert.strictEqual(await title(), 'saved.modeler - Modeler', 'and it is clean');
 
   // A broken file is refused with a readable message, and nothing changes.
   fs.writeFileSync(path.join(out, 'bad.modeler'), '{ nope');
@@ -142,6 +179,7 @@ const snap = async (page, name) => {
   assert.strictEqual(await page.evaluate(() => vp.project_text()), extruded);
 
   // The safety copy: wait for an autosave, reload, restore.
+  await page.click('#outline li:nth-child(1)');
   await page.click('[data-action=subdivide]');
   const changed = await page.evaluate(() => vp.project_text());
   await page.waitForTimeout(6000);
@@ -150,8 +188,22 @@ const snap = async (page, name) => {
   await page.waitForTimeout(500);
   assert.ok(await page.$eval('#restore', b => !b.hidden), 'restore button appears');
   assert.notStrictEqual(await page.evaluate(() => vp.project_text()), changed);
+  assert.strictEqual(await title(), 'untitled.modeler - Modeler');
   await page.click('#restore');
   await page.waitForFunction(t => vp.project_text() === t, changed, { timeout: 5000 });
+  await page.waitForTimeout(150);
+  assert.strictEqual(await title(), '\u2022 recovered.modeler - Modeler', 'restored work is unsaved until saved');
+  // Once saved, closing the tab asks nothing.
+  const promptsBefore = leaveLog.length;
+  await page.evaluate(() => { window.showSaveFilePicker = undefined; });
+  const [dl] = await Promise.all([page.waitForEvent('download'), page.keyboard.press('Control+s')]);
+  await dl.path();
+  await page.waitForTimeout(200);
+  assert.strictEqual(await title(), 'recovered.modeler - Modeler');
+  await page.close({ runBeforeUnload: true });
+  for (let i = 0; i < 50 && !page.isClosed(); i++) await new Promise(r => setTimeout(r, 50));
+  assert.strictEqual(leaveLog.length, promptsBefore, 'no prompt when everything is saved');
+  assert.ok(page.isClosed(), 'and the page closes');
   console.log('all browser checks passed');
   await browser.close();
   server.close();

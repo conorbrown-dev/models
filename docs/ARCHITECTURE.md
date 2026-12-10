@@ -258,10 +258,24 @@ The page never mentions Tauri directly, so a new shell (Electron, say) is one
 more version in that file. The project text is the same JSON the desktop
 `viewer` writes, so files move between all of them.
 
-The page keeps a safety copy every five seconds once something has been
-edited, and offers "Restore autosave" at the next start. It rebuilds the
-project text to compare, which will want a cheaper change counter for very
-large scenes. There is no "unsaved changes" warning yet.
+**Unsaved changes.** `Editor::is_dirty()` says whether there is work that is
+not saved. It does not rebuild the project text: the history gives every real
+edit a number (selection changes get none), `History::content_state()` is the
+number of the latest edit still applied, and the editor remembers that number
+when the project is saved or loaded. So selecting is never "unsaved", editing
+is, and undoing back to the saved moment is clean again. A move being dragged
+counts as unsaved while the mouse is down, and work restored from an autosave
+counts as unsaved until it is saved. The page shows a dot before the name in the
+tab title, asks before Open or Restore throws unsaved work away, and warns
+before the tab or window closes (`platform.guardClose`; the browser shows its
+own fixed wording, Tauri shows our dialog). The desktop `viewer` puts a `*` in
+the title and needs Ctrl+O, Escape or the close button to be repeated to
+discard unsaved work.
+
+The page keeps a safety copy every five seconds while something is unsaved,
+and offers "Restore autosave" at the next start; saving removes it. It rebuilds
+the project text to compare, which will want a cheaper way for very large
+scenes.
 
 The hosted build is `crates/modeler-web/dist.sh` / `dist.ps1`, which writes a
 self-contained folder `dist/web` for any static host (see docs/HOSTING.md). A

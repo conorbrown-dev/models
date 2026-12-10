@@ -39,6 +39,9 @@ struct App {
     editor: Editor,
     modifiers: ModifiersState,
     cursor: (f64, f64),
+    /// Set after a warning about unsaved changes: doing the same thing again
+    /// goes ahead.
+    warned: bool,
     /// The project file this scene was loaded from or last saved to.
     file: std::path::PathBuf,
 }
@@ -50,6 +53,7 @@ impl App {
             editor: Editor::new(demo_scene()),
             modifiers: ModifiersState::empty(),
             cursor: (0.0, 0.0),
+            warned: false,
             file: std::path::PathBuf::from("untitled.modeler"),
         }
     }
@@ -153,17 +157,33 @@ impl App {
                 gfx.window.request_redraw();
             }
             gfx.window.set_title(&format!(
-                "modeler viewport - {} - {}",
+                "modeler viewport - {}{} - {}",
+                if self.editor.is_dirty() { "* " } else { "" },
                 self.file.display(),
                 self.editor.status()
             ));
         }
     }
 
+    /// A window cannot ask a question, so the first try only warns and a
+    /// second identical try goes ahead. Returns true if it may proceed.
+    fn confirm_discard(&mut self, doing: &str) -> bool {
+        if !self.editor.is_dirty() || self.warned {
+            self.warned = false;
+            return true;
+        }
+        self.warned = true;
+        eprintln!("There are unsaved changes (Ctrl+S saves). Repeat {doing} to discard them.");
+        false
+    }
+
     /// Ctrl+S: write the scene to the project file.
     fn save_project(&mut self) {
         match modeler_core::project::save_file(self.editor.scene(), &self.file) {
-            Ok(()) => println!("saved {}", self.file.display()),
+            Ok(()) => {
+                self.editor.mark_saved();
+                println!("saved {}", self.file.display());
+            }
             Err(e) => eprintln!("could not save {}: {e}", self.file.display()),
         }
     }
@@ -171,6 +191,9 @@ impl App {
     /// Ctrl+O (and the command line): replace the scene with the file's.
     /// Undo history and selection start fresh; a bad file changes nothing.
     fn open_project(&mut self, path: std::path::PathBuf) {
+        if !self.confirm_discard("opening a file") {
+            return;
+        }
         match modeler_core::project::load_file(&path) {
             Ok(scene) => {
                 println!("opened {}", path.display());
@@ -192,7 +215,11 @@ impl ApplicationHandler for App {
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
         match event {
-            WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::CloseRequested => {
+                if self.confirm_discard("closing the window") {
+                    event_loop.exit();
+                }
+            }
             WindowEvent::Resized(size) => {
                 if let Some(gfx) = self.gfx.as_mut() {
                     gfx.config.width = size.width.max(1);
@@ -233,6 +260,15 @@ impl ApplicationHandler for App {
             }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
                 let mods = self.mods();
+                // Only the keys that warn keep a pending warning alive.
+                let guarded = match event.logical_key.as_ref() {
+                    Key::Character(c) => mods.ctrl && c.eq_ignore_ascii_case("o"),
+                    Key::Named(NamedKey::Escape) => true,
+                    _ => false,
+                };
+                if !guarded {
+                    self.warned = false;
+                }
                 match event.logical_key.as_ref() {
                     // Files belong to the window, not the editor.
                     Key::Character(c) if mods.ctrl && c.eq_ignore_ascii_case("s") => {
@@ -247,7 +283,7 @@ impl ApplicationHandler for App {
                     }
                     Key::Named(NamedKey::Escape) => {
                         // Escape abandons a drag in progress; otherwise it quits.
-                        if !self.editor.key("Escape", mods) {
+                        if !self.editor.key("Escape", mods) && self.confirm_discard("quitting") {
                             event_loop.exit();
                         }
                     }

@@ -62,3 +62,5 @@ the same keys as the viewer. Ctrl+S saves, Ctrl+Shift+S saves as, Ctrl+O opens a
 offers back with a "Restore autosave" button.
 
 `crates\modeler-web\dist.ps1` builds the hosted version into `dist\web` (see HOSTING.md).
+
+Unsaved work is shown with a dot (web) or `*` (viewer) before the file name. The web page asks before discarding it; the viewer asks you to repeat Ctrl+O, Escape or the close button.

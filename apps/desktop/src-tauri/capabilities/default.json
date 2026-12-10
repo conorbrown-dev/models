@@ -1,12 +1,14 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "The page may show open/save dialogs and read or write the project files the person picks, and nothing else. Paths chosen in a dialog are added to the file scope automatically.",
+  "description": "The page may show open/save/confirm dialogs, read or write the project files the person picks, and close its own window once the person agrees; nothing else. Paths chosen in a dialog are added to the file scope automatically.",
   "windows": ["main"],
   "permissions": [
     "core:default",
     "dialog:allow-open",
     "dialog:allow-save",
+    "dialog:allow-confirm",
+    "core:window:allow-destroy",
     "fs:allow-read-text-file",
     "fs:allow-write-text-file"
   ]

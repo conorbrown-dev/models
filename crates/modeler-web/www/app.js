@@ -38,8 +38,12 @@ try {
 
   // ---- the file the person is working on
   let fileName = "untitled.modeler";
-  let touched = false; // has there been anything worth autosaving?
-  const setName = name => { fileName = name; document.title = name + " - Modeler"; };
+  let titleShown = "";
+  const showTitle = () => {
+    const t = (vp.is_dirty() ? "\u2022 " : "") + fileName + " - Modeler";
+    if (t !== titleShown) document.title = titleShown = t;
+  };
+  const setName = name => { fileName = name; showTitle(); };
   setName(fileName);
 
   // ---- showing the editor's state
@@ -69,7 +73,7 @@ try {
     document.querySelector('[data-action="undo"]').disabled = !s.can_undo;
     document.querySelector('[data-action="redo"]').disabled = !s.can_redo;
     $("segments").textContent = "Round: " + s.bevel_segments;
-    if (s.can_undo) touched = true;
+    showTitle();
     status.textContent = vp.status() + "  |  " + vp.adapter_name();
   }
   let refreshQueued = false;
@@ -80,13 +84,15 @@ try {
   };
 
   // ---- files
+  const okToDiscard = async () =>
+    !vp.is_dirty() || platform.confirmDiscard("You have unsaved changes. Discard them?");
   async function openProject() {
     try {
+      if (!(await okToDiscard())) return;
       const picked = await platform.openProject();
       if (!picked) return;
       vp.load_project_text(picked.text);
       setName(picked.name);
-      touched = true;
       say("Opened " + picked.name, "info");
     } catch (e) { say("Could not open: " + e); }
     queueRefresh();
@@ -96,7 +102,16 @@ try {
       const text = vp.project_text();
       const done = again ? await platform.saveProjectAgain(text, fileName)
                          : await platform.saveProject(text, fileName);
-      if (done) { setName(done.name); say("Saved " + done.name, "info"); }
+      if (done) {
+        vp.mark_saved();
+        setName(done.name);
+        say("Saved " + done.name, "info");
+        // The file is now the safe copy; an older autosave would only confuse.
+        lastAutosave = text;
+        platform.clearAutosave().catch(() => {});
+        $("restore").hidden = true;
+        queueRefresh();
+      }
     } catch (e) { say("Could not save: " + e); }
   }
   const commands = {
@@ -106,17 +121,25 @@ try {
     restore: async () => {
       const a = await platform.loadAutosave();
       if (!a) return;
-      try { vp.load_project_text(a.text); touched = true; platform.forgetFile(); setName("recovered.modeler"); }
+      try {
+        if (!(await okToDiscard())) return;
+        vp.load_project_text(a.text);
+        vp.mark_modified(); // it exists only in memory until it is saved
+        platform.forgetFile();
+        setName("recovered.modeler");
+      }
       catch (e) { say("Could not restore: " + e); }
       $("restore").hidden = true;
       queueRefresh();
     },
   };
 
+  platform.guardClose(() => vp.is_dirty());
+
   // ---- the safety copy
   let lastAutosave = null;
   setInterval(async () => {
-    if (!touched) return;
+    if (!vp.is_dirty()) return; // nothing unsaved: nothing to keep
     try {
       const text = vp.project_text();
       if (text !== lastAutosave) { await platform.autosave(text); lastAutosave = text; }

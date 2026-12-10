@@ -135,6 +135,11 @@ pub struct Editor {
     pressed: Option<Button>,
     press_at: (f64, f64),
     cursor: (f64, f64),
+    /// What `History::content_state` said when the project was last saved
+    /// or loaded. A different value now means unsaved changes.
+    saved_state: u64,
+    /// Set for work that exists only in memory, such as a restored autosave.
+    force_dirty: bool,
     scene_dirty: bool,
     redraw: bool,
     message: Option<String>,
@@ -160,6 +165,8 @@ impl Editor {
             pressed: None,
             press_at: (0.0, 0.0),
             cursor: (0.0, 0.0),
+            saved_state: 0,
+            force_dirty: false,
             scene_dirty: true,
             redraw: true,
             message: None,
@@ -299,6 +306,27 @@ impl Editor {
 
     // ---- the project ----
 
+    /// Is there work that has not been saved? Selecting things does not count;
+    /// editing does, and undoing back to the saved state makes it clean again.
+    /// A move being dragged counts while the mouse is down.
+    pub fn is_dirty(&self) -> bool {
+        self.force_dirty
+            || self.session.is_some()
+            || self.history.content_state() != self.saved_state
+    }
+
+    /// Call after the project was written out successfully.
+    pub fn mark_saved(&mut self) {
+        self.saved_state = self.history.content_state();
+        self.force_dirty = false;
+    }
+
+    /// Call for work that did not come from a saved file (a restored
+    /// autosave), so it still counts as unsaved.
+    pub fn mark_modified(&mut self) {
+        self.force_dirty = true;
+    }
+
     /// The project as text, for saving.
     pub fn project_text(&self) -> Result<String, String> {
         modeler_core::project::to_string(&self.scene).map_err(|e| e.to_string())
@@ -315,6 +343,8 @@ impl Editor {
     pub fn replace_scene(&mut self, scene: Scene) {
         self.scene = scene;
         self.history = History::new();
+        self.saved_state = 0;
+        self.force_dirty = false;
         self.session = None;
         self.hover = None;
         self.settings.selection_rect = None;
@@ -1105,5 +1135,90 @@ mod tests {
                 ("other root", 0)
             ]
         );
+    }
+
+    #[test]
+    fn unsaved_changes_follow_edits_not_selection() {
+        let mut e = editor();
+        assert!(!e.is_dirty(), "a fresh scene has nothing to save");
+        e.select_object(cube_id(&e), SelectOp::Replace);
+        e.key("f", NONE);
+        let top = screen(&e, Vec3::new(-3.6, 1.6, 0.0));
+        click(&mut e, top, NONE);
+        assert!(!e.is_dirty(), "selecting is not a change");
+        e.key("x", NONE);
+        assert!(e.is_dirty());
+        e.mark_saved();
+        assert!(!e.is_dirty());
+        // Selection after saving does not dirty it; an edit does; undoing the
+        // edit returns to clean, redoing makes it dirty again.
+        click(&mut e, (5.0, 5.0), NONE);
+        assert!(!e.is_dirty());
+        e.select_object(cube_id(&e), SelectOp::Replace);
+        e.key("s", NONE);
+        assert!(e.is_dirty());
+        e.key("z", CTRL);
+        assert!(!e.is_dirty(), "undo back to the saved state is clean");
+        e.key(
+            "z",
+            Modifiers {
+                shift: true,
+                ctrl: true,
+            },
+        );
+        assert!(e.is_dirty());
+    }
+
+    #[test]
+    fn dragging_counts_as_unsaved_and_cancelling_does_not() {
+        let mut e = editor();
+        let id = cube_id(&e);
+        e.select_object(id, SelectOp::Replace);
+        e.key("m", NONE);
+        let gizmo = e.gizmo().unwrap();
+        let line = gizmo
+            .lines(GizmoKind::Move)
+            .into_iter()
+            .find(|l| l.handle == Handle::Axis(Axis::X))
+            .unwrap();
+        let grab = screen(&e, gizmo.pivot + (line.b - gizmo.pivot) * 0.7);
+        e.pointer_move(grab.0, grab.1, NONE);
+        e.pointer_down(grab.0, grab.1, Button::Left);
+        e.pointer_move(grab.0 + 50.0, grab.1, NONE);
+        assert!(e.is_dirty());
+        e.key("Escape", NONE);
+        assert!(!e.is_dirty());
+        // The button is let go after the cancel; then a finished drag is an edit.
+        e.pointer_up(grab.0 + 50.0, grab.1, Button::Left, NONE);
+        assert!(!e.is_dirty());
+        e.pointer_move(grab.0, grab.1, NONE);
+        e.pointer_down(grab.0, grab.1, Button::Left);
+        e.pointer_move(grab.0 + 50.0, grab.1, NONE);
+        e.pointer_up(grab.0 + 50.0, grab.1, Button::Left, NONE);
+        assert!(e.is_dirty());
+    }
+
+    #[test]
+    fn loading_is_clean_unless_marked_modified() {
+        let mut e = editor();
+        let text = e.project_text().unwrap();
+        e.select_object(cube_id(&e), SelectOp::Replace);
+        e.key("f", NONE);
+        e.key("s", NONE);
+        assert!(e.is_dirty());
+        e.mark_modified();
+        e.load_project_text(&text).unwrap();
+        assert!(
+            !e.is_dirty(),
+            "a loaded file is clean, whatever came before"
+        );
+        e.mark_modified();
+        assert!(e.is_dirty());
+        e.mark_saved();
+        assert!(!e.is_dirty());
+        // A refused file changes nothing about it.
+        e.mark_modified();
+        assert!(e.load_project_text("nope").is_err());
+        assert!(e.is_dirty());
     }
 }

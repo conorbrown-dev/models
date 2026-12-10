@@ -14,6 +14,9 @@
 //   forgetFile()               the next save asks where again (after a new/open)
 //   autosave(text), loadAutosave(), clearAutosave()
 //                              a safety copy kept inside the browser/app
+//   confirmDiscard(message)    -> true if the person agrees to throw work away
+//   guardClose(isDirty)        warn before the window or tab closes while
+//                              isDirty() is true
 
 const EXTENSION = "modeler";
 const FILTERS = [{ name: "Modeler project", extensions: [EXTENSION] }];
@@ -113,6 +116,13 @@ function browserPlatform() {
       return { name: handle.name };
     },
     forgetFile() { handle = null; },
+    async confirmDiscard(message) { return window.confirm(message); },
+    guardClose(isDirty) {
+      // The browser shows its own fixed wording; the text cannot be changed.
+      window.addEventListener("beforeunload", e => {
+        if (isDirty()) { e.preventDefault(); e.returnValue = ""; }
+      });
+    },
     ...autosaveCalls,
   };
 }
@@ -145,6 +155,17 @@ function tauriPlatform() {
       return { name: baseName(path) };
     },
     forgetFile() { path = null; },
+    confirmDiscard(message) {
+      return dialog.confirm(message, { title: "Unsaved changes", kind: "warning", okLabel: "Discard", cancelLabel: "Cancel" });
+    },
+    guardClose(isDirty) {
+      // Closing the window does not fire beforeunload in Tauri, so ask here.
+      window.__TAURI__.window.getCurrentWindow().onCloseRequested(async event => {
+        if (isDirty() && !(await this.confirmDiscard("You have unsaved changes. Close without saving?"))) {
+          event.preventDefault();
+        }
+      });
+    },
     ...autosaveCalls,
   };
 }
