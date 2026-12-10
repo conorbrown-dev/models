@@ -155,9 +155,12 @@ const EDGE_HALF_WIDTH_PX: f32 = 1.75;
 const POINT_HALF_SIZE_PX: f32 = 4.5;
 const NUDGE: f32 = 0.0003;
 
+// Violet, the same as `SELECTION_TINT` in renderer.rs, so selected parts
+// stand out on every object colour, orange ones included. Edges and points
+// are lighter shades of it so they show up on top of a selected face.
 @fragment
 fn fs_hl_face() -> @location(0) vec4<f32> {
-    return vec4<f32>(1.0, 0.55, 0.1, 0.5);
+    return vec4<f32>(0.72, 0.2, 1.0, 0.5);
 }
 
 @vertex
@@ -191,7 +194,7 @@ fn vs_hl_edge(
 
 @fragment
 fn fs_hl_edge() -> @location(0) vec4<f32> {
-    return vec4<f32>(1.0, 0.75, 0.15, 1.0);
+    return vec4<f32>(0.78, 0.55, 1.0, 1.0);
 }
 
 @vertex
@@ -207,7 +210,7 @@ fn vs_hl_point(@builtin(vertex_index) i: u32, @location(0) p: vec3<f32>) -> @bui
 
 @fragment
 fn fs_hl_point() -> @location(0) vec4<f32> {
-    return vec4<f32>(1.0, 0.95, 0.5, 1.0);
+    return vec4<f32>(0.92, 0.82, 1.0, 1.0);
 }
 
 // The rubber band drawn while dragging a selection box.
