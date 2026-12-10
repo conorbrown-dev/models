@@ -87,6 +87,16 @@ text, as predicted. Not yet run on Windows or macOS.
   outward winding, and measure enclosed volume (negative means inside-out).
 - **primitives**: cuboid, plane, UV sphere, cylinder. Tests confirm each is
   closed, faces outward, and encloses the expected volume.
+- **add**: adding a new shape to the scene (`add_primitive`). `Primitive`
+  names the four shapes and gives each its standard size (the demo scene's
+  sizes: a 1.6 cube, a 0.95 sphere, a 0.8 by 1.8 cylinder, a 2 by 2 plane).
+  The new object rests on the ground in the clear spot nearest a wanted point,
+  keeping a 0.2 gap from every object's footprint; equally near spots are
+  settled by which is closer to the viewer, so it lands in front of the others.
+  The search steps a quarter unit at a time up to 12 units out; with no room
+  it goes to the wanted point anyway. A plane lies 0.01 above the ground so it
+  does not sit in the grid. Names are made unique ("cube 2" beside "cube").
+  Adding and selecting the new object (alone) are one undo step.
 - **scene**: a tree of named nodes, each with a transform and optional mesh.
   Ids are never reused so undo can bring back a deleted node under the same id.
 - **history**: undo and redo. Every edit is a command that records how to make
@@ -287,8 +297,11 @@ text, as predicted. Not yet run on Windows or macOS.
 - **editor**: everything a person does with the mouse and keyboard, with no
   window or graphics in it: click, shift/ctrl-click, drag to orbit or pan,
   wheel, box select, the move/rotate/scale handles with hover highlight and
-  cancel, the mesh tools, undo and redo, an outliner listing, and saving and
-  loading the project as text. Frontends feed it raw input (pixel positions,
+  cancel, the mesh tools, adding shapes (the Add buttons on the web page, or
+  A for another of the shape added last, a cube at first; each lands on the
+  ground near the point the camera circles and is selected; refused during a
+  drag), undo and redo, an outliner listing, and saving and loading the
+  project as text. Frontends feed it raw input (pixel positions,
   buttons, key names) and draw what it says; the desktop `viewer` example and
   the web page are both thin wrappers around the same `Editor`, so behaviour
   cannot drift apart. Every command is an `Action` that can be run from a key,

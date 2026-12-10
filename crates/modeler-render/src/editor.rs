@@ -5,7 +5,7 @@
 //! positions, buttons, key names) into an [`Editor`] and then draw what it
 //! says to draw. That keeps one copy of the behaviour: selecting, orbiting,
 //! box select, the move/rotate/scale handles, the mesh tools (including the
-//! extrude and bevel drag tools), undo and redo.
+//! extrude and bevel drag tools), adding new shapes, undo and redo.
 //!
 //! Positions are in pixels of the drawing surface, with the origin at the top
 //! left, the same units as the size given to [`Editor::resize`].
@@ -14,8 +14,8 @@ use crate::camera::OrbitCamera;
 use crate::renderer::{DisplayMode, OverlayLine, ViewportSettings};
 use modeler_core::{
     Axis, Frame, Gizmo, GizmoKind, Handle, History, MeshTool, MeshToolHandle, MeshToolSession,
-    NodeId, Orientation, PickMode, Scene, SelectOp, TransformSession, TransformTarget, Vec3,
-    Visibility,
+    NodeId, Orientation, PickMode, Primitive, Scene, SelectOp, TransformSession, TransformTarget,
+    Vec3, Visibility,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -72,6 +72,11 @@ pub enum Action {
     ToggleMeshTool(MeshTool),
     /// Abandon a drag in progress. Reports whether there was one.
     Cancel,
+    /// Add a new shape near the middle of the view, resting on the ground,
+    /// and select it. One undo step.
+    Add(Primitive),
+    /// Add another of the shape added last (a cube until another is added).
+    AddAgain,
 }
 
 impl Action {
@@ -107,6 +112,11 @@ impl Action {
             "tool_extrude" => Action::ToggleMeshTool(MeshTool::Extrude),
             "tool_bevel" => Action::ToggleMeshTool(MeshTool::Bevel),
             "cancel" => Action::Cancel,
+            "add_cube" => Action::Add(Primitive::Cube),
+            "add_sphere" => Action::Add(Primitive::Sphere),
+            "add_cylinder" => Action::Add(Primitive::Cylinder),
+            "add_plane" => Action::Add(Primitive::Plane),
+            "add_again" => Action::AddAgain,
             _ => return None,
         })
     }
@@ -162,6 +172,8 @@ pub struct Editor {
     extrude_distance: f32,
     loop_cuts: u32,
     orientation: Orientation,
+    /// The shape A adds: the one added last, a cube at first.
+    last_added: Primitive,
     /// The handle under the mouse, and the one being dragged.
     hover: Option<Handle>,
     session: Option<(TransformSession, Handle)>,
@@ -200,6 +212,7 @@ impl Editor {
             extrude_distance: DEFAULT_EXTRUDE_DISTANCE,
             loop_cuts: 1,
             orientation: Orientation::World,
+            last_added: Primitive::Cube,
             hover: None,
             session: None,
             pressed: None,
@@ -735,6 +748,7 @@ impl Editor {
             ("c", false) => A::ToggleTool(GizmoKind::Scale),
             ("d", false) => A::ToggleMeshTool(MeshTool::Extrude),
             ("w", false) => A::ToggleMeshTool(MeshTool::Bevel),
+            ("a", false) => A::AddAgain,
             ("escape", _) => A::Cancel,
             _ => return false,
         };
@@ -862,6 +876,8 @@ impl Editor {
                 self.mesh_hover = false;
                 Ok(())
             }
+            A::AddAgain => return self.do_action(A::Add(self.last_added)),
+            A::Add(shape) => self.add_shape(shape),
             A::Cancel => {
                 if let Some(session) = self.mesh_session.take() {
                     session.cancel(&mut self.scene);
@@ -899,7 +915,34 @@ impl Editor {
         self.scene_changed();
     }
 
+    /// The shape A adds next: the one added last, a cube at first.
+    pub fn last_added(&self) -> Primitive {
+        self.last_added
+    }
+
     // ---- internals ----
+
+    /// Add a shape on the ground near the middle of the view (the point the
+    /// camera circles), on the side facing the camera if that spot is taken.
+    fn add_shape(&mut self, shape: Primitive) -> Result<(), String> {
+        let what = format!("add {}", shape.name());
+        if self.session.is_some() || self.mesh_session.is_some() {
+            return Err(format!("{what}: finish the drag first (Esc cancels it)"));
+        }
+        modeler_core::add_primitive(
+            &mut self.scene,
+            &mut self.history,
+            shape,
+            self.camera.target,
+            self.camera.eye(),
+        )
+        .map_err(|e| format!("{what}: {e}"))?;
+        self.last_added = shape;
+        self.hover = None;
+        self.mesh_hover = false;
+        self.scene_changed();
+        Ok(())
+    }
 
     fn scene_changed(&mut self) {
         self.scene_dirty = true;
@@ -1285,6 +1328,97 @@ mod tests {
         // A letter with Ctrl held is not the plain letter's action.
         assert!(!e.key("e", CTRL));
         assert_eq!(e.pick_mode(), PickMode::Face);
+    }
+
+    fn names(e: &Editor) -> Vec<String> {
+        e.outline().into_iter().map(|r| r.name).collect()
+    }
+
+    #[test]
+    fn add_buttons_add_a_selected_shape_as_one_undo_step() {
+        let mut e = editor();
+        assert!(e.do_action(Action::from_name("add_sphere").unwrap()));
+        assert_eq!(e.take_message(), None);
+        assert_eq!(
+            names(&e),
+            ["cube", "sphere", "cylinder", "plane", "sphere 2"]
+        );
+        let row = e.outline().pop().unwrap();
+        assert!(row.selected && row.active);
+        assert_eq!(e.scene().selection().nodes().count(), 1);
+        // It is visible: it lands in front of the row of demo objects, on
+        // the camera's side, not hidden inside one of them.
+        let added = e.scene().get(row.id).unwrap();
+        let at = added.transform.translation;
+        assert!(at.z > 0.95 + modeler_core::ADD_GAP, "{at:?}");
+        assert!(e.is_dirty());
+        e.key("z", CTRL);
+        assert_eq!(names(&e), ["cube", "sphere", "cylinder", "plane"]);
+        assert!(!e.is_dirty());
+        e.key(
+            "z",
+            Modifiers {
+                shift: true,
+                ctrl: true,
+            },
+        );
+        assert_eq!(names(&e).last().unwrap(), "sphere 2");
+    }
+
+    #[test]
+    fn a_adds_another_of_the_last_shape_and_new_shapes_can_be_edited() {
+        let mut e = editor();
+        assert_eq!(e.last_added(), Primitive::Cube);
+        assert!(e.key("a", NONE));
+        assert!(e.key("A", NONE), "Shift+A works too");
+        assert_eq!(names(&e)[4..], ["cube 2", "cube 3"]);
+        e.do_action(Action::Add(Primitive::Cylinder));
+        assert!(e.key("a", NONE));
+        assert_eq!(e.last_added(), Primitive::Cylinder);
+        assert_eq!(names(&e)[6..], ["cylinder 2", "cylinder 3"]);
+        // No two new objects overlap.
+        let spots: Vec<Vec3> = e
+            .scene()
+            .nodes()
+            .skip(4)
+            .map(|n| n.transform.translation)
+            .collect();
+        for (i, a) in spots.iter().enumerate() {
+            for b in &spots[i + 1..] {
+                let apart = (a.x - b.x).abs().max((a.z - b.z).abs());
+                assert!(apart >= 1.6, "{a:?} {b:?}");
+            }
+        }
+        // The new object is selected, so the tools work on it straight away.
+        assert!(e.key("s", NONE));
+        assert_eq!(e.take_message(), None);
+        let faces = |e: &Editor| {
+            let id = e.scene().selection().active().unwrap();
+            e.scene()
+                .get(id)
+                .unwrap()
+                .mesh
+                .as_ref()
+                .unwrap()
+                .faces
+                .len()
+        };
+        assert!(faces(&e) > 22, "smoothing the new cylinder adds faces");
+    }
+
+    #[test]
+    fn adding_waits_for_a_drag_to_finish() {
+        let mut e = editor();
+        click_top_face(&mut e);
+        assert!(e.key("w", NONE));
+        let end = grab_mesh_handle(&mut e, 40.0, 0.0);
+        assert!(e.key("a", NONE));
+        assert!(e.take_message().unwrap().contains("finish the drag"));
+        assert_eq!(e.outline().len(), 4);
+        e.pointer_up(end.0, end.1, Button::Left, NONE);
+        assert!(e.key("a", NONE));
+        assert_eq!(e.take_message(), None);
+        assert_eq!(e.outline().len(), 5);
     }
 
     #[test]
@@ -1958,6 +2092,11 @@ mod tests {
             "tool_extrude",
             "tool_bevel",
             "cancel",
+            "add_cube",
+            "add_sphere",
+            "add_cylinder",
+            "add_plane",
+            "add_again",
         ];
         for name in names {
             assert!(Action::from_name(name).is_some(), "{name}");

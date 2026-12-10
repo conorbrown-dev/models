@@ -13,6 +13,7 @@
 //!                              drag a handle, Ctrl snaps, Esc cancels
 //!   D / W                      extrude / bevel drag tools: drag the handle on the
 //!                              selection to set the distance or width live
+//!   A                          add a cube near the middle of the view, selected
 //!
 //!   The viewer has no text boxes, so exact bevel numbers are given at start:
 //!     viewer [file] [--bevel-width 0.4] [--bevel-segments 5]

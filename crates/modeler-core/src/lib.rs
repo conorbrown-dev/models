@@ -2,6 +2,7 @@
 //! user interfaces: it only holds and edits 3D data, so the same code can run
 //! inside a desktop app, a browser (via WebAssembly) or a command-line tool.
 
+pub mod add;
 pub mod bevel;
 pub mod boxselect;
 pub mod edit;
@@ -24,6 +25,7 @@ pub mod subdivide;
 pub mod transform_tool;
 pub mod vertex_bevel;
 
+pub use add::{add_primitive, unused_name, Primitive, ADD_GAP};
 pub use bevel::{
     bevel_edges, bevel_edges_rounded, bevel_faces_rounded, bevel_selected_edges,
     bevel_selected_faces, Bevel, MAX_SEGMENTS,
