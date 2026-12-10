@@ -64,3 +64,5 @@ offers back with a "Restore autosave" button.
 `crates\modeler-web\dist.ps1` builds the hosted version into `dist\web` (see HOSTING.md).
 
 Unsaved work is shown with a dot (web) or `*` (viewer) before the file name. The web page asks before discarding it; the viewer asks you to repeat Ctrl+O, Escape or the close button.
+
+The viewer has no text boxes, so exact bevel numbers are given when it starts: `viewer my.modeler --bevel-width 0.4 --bevel-segments 5`. Bad numbers are explained and the viewer does not start. Shift+B bevels twice as wide as the width given.

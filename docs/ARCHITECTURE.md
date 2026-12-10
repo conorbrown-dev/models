@@ -354,6 +354,15 @@ browser without WebGPU gets a plain-words explanation over the empty view.
 - Extrude moves along one average direction for all chosen faces (like
   Blender's "region" mode); it does not push each face along its own normal.
 
+**Typed bevel numbers.** `Editor::set_bevel_width` and `set_bevel_segments`
+hold the exact values (width a positive finite number in the object's own
+units; segments a whole number from 1 to 32). A bad value is refused with a
+plain message and changes nothing. Shift+B uses twice the width; N still steps
+the segments through 1, 2, 4, 8. The web page has number boxes (applied on Enter
+or when leaving the box; Esc leaves without applying; shortcuts are off while
+typing). The desktop viewer takes `--bevel-width` and `--bevel-segments` at
+start-up, as it has no text boxes yet.
+
 ## Likely next steps
 
 1. Prove the viewport inside Tauri's web view on Windows and macOS (shell is decided; see above).

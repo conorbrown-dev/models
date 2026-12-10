@@ -85,6 +85,35 @@ const snap = async (page, name) => {
   await page.waitForTimeout(100);
   assert.match(await toast(), /nothing is selected/);
 
+  // Typed bevel numbers: applied on Enter or when leaving the box.
+  const state = () => page.evaluate(() => vp.state());
+  await page.fill('#bevel-width', '0.4');
+  await page.press('#bevel-width', 'Enter');
+  assert.ok(Math.abs((await state()).bevel_width - 0.4) < 1e-6, 'typed width is used');
+  await page.fill('#bevel-segments', '5');
+  await page.press('#bevel-segments', 'Tab');
+  assert.strictEqual((await state()).bevel_segments, 5, 'typed segments are used');
+  // Letters typed into a box are not shortcuts for the editor.
+  const pickBefore = (await state()).pick;
+  await page.focus('#bevel-width');
+  await page.keyboard.press('e');
+  await page.keyboard.press('f');
+  assert.strictEqual((await state()).pick, pickBefore, 'typing in a box does not switch modes');
+  await page.press('#bevel-width', 'Escape');
+  // Nonsense is explained and changes nothing; the box shows the real value again.
+  for (const [box, bad, what] of [['#bevel-width', '-1', /positive/], ['#bevel-width', '0', /positive/],
+                                  ['#bevel-segments', '0', /whole number/], ['#bevel-segments', '2.5', /whole number/],
+                                  ['#bevel-segments', '99', /whole number/]]) {
+    await page.fill(box, bad);
+    await page.press(box, 'Enter');
+    assert.match(await toast(), what, `${box}=${bad} explains itself`);
+    const s = await state();
+    assert.ok(Math.abs(s.bevel_width - 0.4) < 1e-6 && s.bevel_segments === 5, `${box}=${bad} changes nothing`);
+    await page.waitForTimeout(1400);
+    assert.strictEqual(await page.$eval(box, b => b.value), String(box === '#bevel-width' ? 0.4 : 5), 'box shows the real value again');
+  }
+  await page.keyboard.press('Escape');
+
   assert.strictEqual(await title(), 'untitled.modeler - Modeler', 'a fresh scene is clean');
 
   // Click selects an object.

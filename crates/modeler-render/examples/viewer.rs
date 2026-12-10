@@ -12,6 +12,9 @@
 //!   M / R / C                  move / rotate / scale handles (press again to hide);
 //!                              drag a handle, Ctrl snaps, Esc cancels
 //!
+//!   The viewer has no text boxes, so exact bevel numbers are given at start:
+//!     viewer [file] [--bevel-width 0.4] [--bevel-segments 5]
+//!
 //!     cargo run -p modeler-render --example viewer
 
 use modeler_render::{demo::demo_scene, Button, Editor, Modifiers, Renderer};
@@ -299,9 +302,33 @@ impl ApplicationHandler for App {
 
 fn main() {
     let mut app = App::new();
-    // `viewer some.modeler` opens that file at startup.
-    if let Some(path) = std::env::args_os().nth(1) {
-        app.open_project(path.into());
+    // `viewer some.modeler --bevel-width 0.4 --bevel-segments 5`
+    let mut args = std::env::args_os().skip(1);
+    while let Some(arg) = args.next() {
+        let name = arg.to_string_lossy().into_owned();
+        let value = |args: &mut dyn Iterator<Item = std::ffi::OsString>| {
+            args.next()
+                .map(|v| v.to_string_lossy().into_owned())
+                .unwrap_or_default()
+        };
+        let result = match name.as_str() {
+            "--bevel-width" => value(&mut args)
+                .parse::<f32>()
+                .map_err(|_| "the bevel width must be a number".to_string())
+                .and_then(|w| app.editor.set_bevel_width(w)),
+            "--bevel-segments" => value(&mut args)
+                .parse::<u32>()
+                .map_err(|_| "bevel segments must be a whole number".to_string())
+                .and_then(|n| app.editor.set_bevel_segments(n)),
+            _ => {
+                app.open_project(arg.into());
+                Ok(())
+            }
+        };
+        if let Err(message) = result {
+            eprintln!("{name}: {message}");
+            std::process::exit(2);
+        }
     }
     let event_loop = EventLoop::new().expect("could not start the event loop");
     event_loop.set_control_flow(ControlFlow::Wait);

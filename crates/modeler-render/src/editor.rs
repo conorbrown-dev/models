@@ -122,6 +122,10 @@ const CLICK_SLOP: f64 = 4.0;
 /// How near the mouse must be to a handle to grab it, in pixels.
 const HANDLE_REACH: f32 = 10.0;
 
+/// How far a bevel cuts in, measured in the object's own units, until the
+/// user types another number. Shift+B bevels twice as wide.
+pub const DEFAULT_BEVEL_WIDTH: f32 = 0.15;
+
 pub struct Editor {
     scene: Scene,
     history: History,
@@ -133,6 +137,7 @@ pub struct Editor {
     xray: bool,
     tool: Option<GizmoKind>,
     bevel_segments: u32,
+    bevel_width: f32,
     orientation: Orientation,
     /// The handle under the mouse, and the one being dragged.
     hover: Option<Handle>,
@@ -165,6 +170,7 @@ impl Editor {
             xray: false,
             tool: None,
             bevel_segments: 1,
+            bevel_width: DEFAULT_BEVEL_WIDTH,
             orientation: Orientation::World,
             hover: None,
             session: None,
@@ -236,9 +242,10 @@ impl Editor {
     /// A short description of the current modes, for a title or status line.
     pub fn status(&self) -> String {
         format!(
-            "picking {:?} - bevel x{} - handles {}{}{}",
+            "picking {:?} - bevel x{} width {} - handles {}{}{}",
             self.pick_mode,
             self.bevel_segments,
+            self.bevel_width,
             self.orientation.name(),
             if self.box_mode { " - box select" } else { "" },
             if self.box_mode && self.xray {
@@ -268,6 +275,35 @@ impl Editor {
     /// Which way the move, rotate and scale handles point.
     pub fn orientation(&self) -> Orientation {
         self.orientation
+    }
+
+    /// How far a bevel cuts in (in the object's own units).
+    pub fn bevel_width(&self) -> f32 {
+        self.bevel_width
+    }
+
+    /// Set the bevel width exactly. Must be a positive, finite number.
+    pub fn set_bevel_width(&mut self, width: f32) -> Result<(), String> {
+        if width.is_finite() && width > 0.0 {
+            self.bevel_width = width;
+            Ok(())
+        } else {
+            Err("the bevel width must be a positive number".to_string())
+        }
+    }
+
+    /// Set the number of segments a bevel is rounded with, from 1 (flat) to
+    /// [`MAX_SEGMENTS`](modeler_core::MAX_SEGMENTS).
+    pub fn set_bevel_segments(&mut self, segments: u32) -> Result<(), String> {
+        if (1..=modeler_core::MAX_SEGMENTS).contains(&segments) {
+            self.bevel_segments = segments;
+            Ok(())
+        } else {
+            Err(format!(
+                "bevel segments must be a whole number from 1 to {}",
+                modeler_core::MAX_SEGMENTS
+            ))
+        }
     }
 
     pub fn bevel_segments(&self) -> u32 {
@@ -530,13 +566,19 @@ impl Editor {
             // In point mode the bevel cuts the selected corners off; in the
             // other modes it rounds the selected edges.
             A::Bevel { wide } if self.pick_mode == PickMode::Vertex => {
-                let (width, segments) = (if wide { 0.3 } else { 0.15 }, self.bevel_segments);
+                let (width, segments) = (
+                    self.bevel_width * if wide { 2.0 } else { 1.0 },
+                    self.bevel_segments,
+                );
                 self.with_active("bevel points", move |s, h, node| {
                     modeler_core::bevel_selected_vertices(s, h, node, width, segments).map(|_| ())
                 })
             }
             A::Bevel { wide } => {
-                let (width, segments) = (if wide { 0.3 } else { 0.15 }, self.bevel_segments);
+                let (width, segments) = (
+                    self.bevel_width * if wide { 2.0 } else { 1.0 },
+                    self.bevel_segments,
+                );
                 self.with_active("bevel", move |s, h, node| {
                     modeler_core::bevel_selected_edges(s, h, node, width, segments).map(|_| ())
                 })
@@ -1012,6 +1054,70 @@ mod tests {
         }
         .to_matrix()
         .transform_vector(v)
+    }
+
+    #[test]
+    fn typed_bevel_width_and_segments_are_used_exactly() {
+        let mut e = editor();
+        let id = cube_id(&e);
+        // Cut corner 0 off and measure how far the new points are from it.
+        let cut = |e: &mut Editor, shift: bool| -> Vec<f32> {
+            let before = e.scene().get(id).unwrap().mesh.clone().unwrap();
+            let corner = before.positions[0];
+            e.key("v", NONE);
+            let after = e
+                .scene()
+                .selection()
+                .with_node(id, SelectOp::Replace)
+                .with_element(
+                    modeler_core::Element {
+                        node: id,
+                        kind: modeler_core::ElementKind::Vertex(0),
+                    },
+                    SelectOp::Add,
+                );
+            e.history.select(&mut e.scene, after).unwrap();
+            let mods = Modifiers { shift, ctrl: false };
+            assert!(e.key("b", mods));
+            assert!(e.take_message().is_none());
+            let mesh = e.scene().get(id).unwrap().mesh.clone().unwrap();
+            // The new cap is the last face; its points were cut from corner 0.
+            let cap = mesh.faces.last().unwrap();
+            let out: Vec<f32> = cap
+                .iter()
+                .map(|&v| (mesh.positions[v as usize] - corner).length())
+                .collect();
+            e.key("z", CTRL);
+            out
+        };
+        assert_eq!(e.bevel_width(), DEFAULT_BEVEL_WIDTH);
+        for d in cut(&mut e, false) {
+            assert!((d - DEFAULT_BEVEL_WIDTH).abs() < 1e-4, "{d}");
+        }
+        e.set_bevel_width(0.4).unwrap();
+        assert!(e.status().contains("width 0.4"));
+        for d in cut(&mut e, false) {
+            assert!((d - 0.4).abs() < 1e-4, "{d}");
+        }
+        // Shift+B is twice the typed width.
+        for d in cut(&mut e, true) {
+            assert!((d - 0.8).abs() < 1e-4, "{d}");
+        }
+        // Typed segments are used as typed, not stepped through 1, 2, 4, 8.
+        e.set_bevel_segments(5).unwrap();
+        assert_eq!(e.bevel_segments(), 5);
+        assert!(e.status().contains("bevel x5"));
+        // Nonsense is refused and changes nothing.
+        for bad in [0.0, -1.0, f32::NAN, f32::INFINITY] {
+            assert!(e.set_bevel_width(bad).is_err());
+        }
+        assert_eq!(e.bevel_width(), 0.4);
+        assert!(e.set_bevel_segments(0).is_err());
+        assert!(e
+            .set_bevel_segments(modeler_core::MAX_SEGMENTS + 1)
+            .is_err());
+        assert_eq!(e.bevel_segments(), 5);
+        assert!(e.set_bevel_segments(modeler_core::MAX_SEGMENTS).is_ok());
     }
 
     #[test]

@@ -154,6 +154,28 @@ impl Viewport {
         }
     }
 
+    /// Type an exact bevel width. Throws a plain-words message when it is not
+    /// a positive number.
+    pub fn set_bevel_width(&mut self, width: f64) -> Result<(), JsValue> {
+        self.editor
+            .set_bevel_width(width as f32)
+            .map_err(|e| JsValue::from_str(&e))
+    }
+
+    /// Type an exact number of bevel segments (1 is flat). Throws a message
+    /// when it is not a whole number in range.
+    pub fn set_bevel_segments(&mut self, segments: f64) -> Result<(), JsValue> {
+        if segments.fract() != 0.0 || !(0.0..=1e6).contains(&segments) {
+            return Err(JsValue::from_str(&format!(
+                "bevel segments must be a whole number from 1 to {}",
+                modeler_core::MAX_SEGMENTS
+            )));
+        }
+        self.editor
+            .set_bevel_segments(segments as u32)
+            .map_err(|e| JsValue::from_str(&e))
+    }
+
     // ---- what the page shows
 
     /// For a status line: the picking, bevel and selection modes.
@@ -169,7 +191,7 @@ impl Viewport {
 
     /// The modes, for highlighting buttons: `{pick: "object"|"vertex"|"edge"|
     /// "face", tool: "move"|"rotate"|"scale"|null, display: "solid"|"wire"|
-    /// "both", box: bool, xray: bool, grid: bool, bevel_segments: n,
+    /// "both", box: bool, xray: bool, grid: bool, bevel_segments: n, bevel_width: w,
     /// orientation: "world"|"local"|"view", can_undo: bool, can_redo: bool}`.
     pub fn state(&self) -> js_sys::Object {
         use modeler_core::{GizmoKind, PickMode};
@@ -209,6 +231,9 @@ impl Viewport {
         set("xray", JsValue::from_bool(e.xray()));
         set("grid", JsValue::from_bool(e.show_grid()));
         set("orientation", JsValue::from_str(e.orientation().name()));
+        // Through text, so 0.4 stays 0.4 and does not become 0.4000000059604645.
+        let width = e.bevel_width().to_string().parse::<f64>().unwrap_or(0.0);
+        set("bevel_width", JsValue::from_f64(width));
         set(
             "bevel_segments",
             JsValue::from_f64(e.bevel_segments() as f64),

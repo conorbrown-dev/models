@@ -18,6 +18,10 @@
            border-radius: 3px; padding: 4px 8px; cursor: pointer; font: inherit; }
   button:hover:not(:disabled) { background: #3d4050; }
   button:disabled { opacity: .45; cursor: default; }
+  label { display: flex; align-items: center; gap: 4px; color: #8b8fa0; font-size: 11px; }
+  input[type=number] { width: 4.5em; background: #1c1d22; color: inherit; border: 1px solid #44464f;
+                       border-radius: 3px; padding: 3px 4px; font: inherit; }
+  input[type=number].bad { border-color: #c0504d; }
   button.on { background: #3b5a9a; border-color: #5b7fc7; }
   #restore { background: #6b4a1c; border-color: #a77a33; }
   #main { display: flex; flex: 1; min-height: 0; }
@@ -72,7 +76,10 @@
       <button data-action="loop_cut" title="L (Shift+L two cuts)">Loop cut</button>
       <button data-action="subdivide" title="S">Smooth</button>
       <button data-action="bevel" title="B (Shift+B wider): rounds edges; in point mode cuts corners off">Bevel</button>
-      <button data-action="cycle_bevel_segments" id="segments" title="N: how round the bevel is">Round: 1</button></div>
+      <label title="How far the bevel cuts in, in the object's own units (Shift+B uses double)">Width
+        <input id="bevel-width" type="number" min="0.001" step="0.05" value="0.15"></label>
+      <label title="1 is flat; more is rounder (N steps through 1, 2, 4, 8)">Segments
+        <input id="bevel-segments" type="number" min="1" max="32" step="1" value="1"></label></div>
     <div class="group"><span>View</span>
       <button data-action="solid" data-display="solid" title="1">Solid</button>
       <button data-action="wire" data-display="wire" title="2">Wire</button>

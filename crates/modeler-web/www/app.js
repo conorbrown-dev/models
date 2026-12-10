@@ -72,7 +72,9 @@ try {
     for (const b of document.querySelectorAll("[data-flag]")) b.classList.toggle("on", !!s[b.dataset.flag]);
     document.querySelector('[data-action="undo"]').disabled = !s.can_undo;
     document.querySelector('[data-action="redo"]').disabled = !s.can_redo;
-    $("segments").textContent = "Round: " + s.bevel_segments;
+    // Do not overwrite what is being typed.
+    if (document.activeElement !== $("bevel-width")) $("bevel-width").value = s.bevel_width;
+    if (document.activeElement !== $("bevel-segments")) $("bevel-segments").value = s.bevel_segments;
     $("orientation").textContent = "Axes: " + s.orientation;
     showTitle();
     status.textContent = vp.status() + "  |  " + vp.adapter_name();
@@ -158,6 +160,32 @@ try {
     b.onclick = () => { vp.action(b.dataset.action); refresh(); canvas.focus(); };
   for (const b of document.querySelectorAll("button[data-cmd]"))
     b.onclick = () => commands[b.dataset.cmd]();
+
+  // ---- typed numbers
+  // A number is applied when the box is left or Enter is pressed. A bad one is
+  // explained and the box goes back to what the editor really uses.
+  const typed = (id, apply) => {
+    const box = $(id);
+    const commit = () => {
+      try {
+        apply(box.value.trim() === "" ? NaN : Number(box.value));
+        box.classList.remove("bad");
+      } catch (err) {
+        say(String(err));
+        box.classList.add("bad");
+        setTimeout(() => { box.classList.remove("bad"); box.blur(); refresh(); }, 1200);
+        return;
+      }
+      refresh();
+    };
+    box.addEventListener("change", commit);
+    box.addEventListener("keydown", e => {
+      if (e.key === "Enter") { commit(); canvas.focus(); }
+      else if (e.key === "Escape") { box.blur(); refresh(); canvas.focus(); }
+    });
+  };
+  typed("bevel-width", v => vp.set_bevel_width(v));
+  typed("bevel-segments", v => vp.set_bevel_segments(v));
 
   // ---- keyboard
   window.addEventListener("keydown", e => {
