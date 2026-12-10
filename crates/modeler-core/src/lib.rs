@@ -25,7 +25,7 @@ pub use bevel::{bevel_edges, bevel_edges_rounded, bevel_selected_edges, Bevel, M
 pub use boxselect::{box_pick, box_select, BoxHit, ScreenRect, Visibility};
 pub use edit::{
     extrude_faces, extrude_faces_along_normal, extrude_selected_faces, loop_cut,
-    loop_cut_selected_edge, EditError, Extrusion, LoopCut,
+    loop_cut_selected_edge, EditError, Extrusion, LoopCut, MAX_CUTS,
 };
 pub use gizmo::{
     angle_about, axis_param, plane_offset, Axis, Frame, Gizmo, GizmoKind, GizmoLine, Handle,

@@ -65,4 +65,4 @@ offers back with a "Restore autosave" button.
 
 Unsaved work is shown with a dot (web) or `*` (viewer) before the file name. The web page asks before discarding it; the viewer asks you to repeat Ctrl+O, Escape or the close button.
 
-The viewer has no text boxes, so exact bevel numbers are given when it starts: `viewer my.modeler --bevel-width 0.4 --bevel-segments 5`. Bad numbers are explained and the viewer does not start. Shift+B bevels twice as wide as the width given.
+The viewer has no text boxes, so exact bevel numbers are given when it starts: `viewer my.modeler --bevel-width 0.4 --bevel-segments 5 --extrude-distance 1.5 --loop-cuts 3`. Bad numbers are explained and the viewer does not start. Shift+B bevels twice as wide as the width given, Shift+X extrudes inward by the distance given, and Shift+L makes twice as many cuts.

@@ -65,7 +65,7 @@ impl std::fmt::Display for EditError {
         match self {
             EditError::NothingSelected => write!(f, "no faces selected"),
             EditError::ZeroLevels => write!(f, "subdivision needs at least one level"),
-            EditError::TooLarge => write!(f, "the subdivided mesh would be too large"),
+            EditError::TooLarge => write!(f, "that would make the mesh too large"),
             EditError::ZeroSegments => write!(f, "a bevel needs at least one segment"),
             EditError::InvalidWidth => write!(f, "the bevel width must be a positive number"),
             EditError::WidthTooLarge => write!(f, "the bevel is wider than the edges allow"),
@@ -381,6 +381,9 @@ fn walk(
     }
 }
 
+/// The most cuts one loop cut may make.
+pub const MAX_CUTS: u32 = 64;
+
 /// Cut a ring of faces in two (or more) along the given edge.
 ///
 /// From the chosen edge, step into each face beside it and leave by the edge
@@ -396,6 +399,9 @@ fn walk(
 pub fn loop_cut(mesh: &Mesh, edge: (u32, u32), cuts: u32) -> Result<LoopCut, EditError> {
     if cuts == 0 {
         return Err(EditError::ZeroCuts);
+    }
+    if cuts > MAX_CUTS {
+        return Err(EditError::TooLarge);
     }
     HalfEdgeMesh::from_mesh(mesh).map_err(EditError::BadMesh)?;
     let mut faces_of: HashMap<(u32, u32), Vec<usize>> = HashMap::new();
@@ -922,6 +928,11 @@ mod loop_cut_tests {
             loop_cut(&cube(), (0, 1), 0).unwrap_err(),
             EditError::ZeroCuts
         );
+        assert_eq!(
+            loop_cut(&cube(), (0, 1), MAX_CUTS + 1).unwrap_err(),
+            EditError::TooLarge
+        );
+        assert!(loop_cut(&cube(), (0, 1), MAX_CUTS).is_ok());
         // 0 and 2 are opposite corners of the back face: not an edge.
         assert_eq!(
             loop_cut(&cube(), (0, 2), 1).unwrap_err(),

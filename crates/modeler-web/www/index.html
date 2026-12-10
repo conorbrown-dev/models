@@ -73,7 +73,11 @@
       <button data-action="cycle_orientation" id="orientation" title="P: which way the handles point (world, the object's own, or the screen)">Axes: world</button></div>
     <div class="group"><span>Mesh</span>
       <button data-action="extrude" title="X (Shift+X inward)">Extrude</button>
-      <button data-action="loop_cut" title="L (Shift+L two cuts)">Loop cut</button>
+      <input id="extrude-distance" class="num" type="number" min="0.001" step="0.1" value="0.5"
+             title="How far to extrude, in the object's own units (Shift+X pushes in by the same amount)">
+      <button data-action="loop_cut" title="L (Shift+L twice as many cuts)">Loop cut</button>
+      <input id="loop-cuts" class="num" type="number" min="1" max="32" step="1" value="1"
+             title="How many cuts (Shift+L makes twice as many)">
       <button data-action="subdivide" title="S">Smooth</button>
       <button data-action="bevel" title="B (Shift+B wider): rounds edges; in point mode cuts corners off">Bevel</button>
       <label title="How far the bevel cuts in, in the object's own units (Shift+B uses double)">Width

@@ -154,6 +154,28 @@ impl Viewport {
         }
     }
 
+    /// Type an exact extrude distance (always positive; Shift+X goes inward).
+    pub fn set_extrude_distance(&mut self, distance: f64) -> Result<(), JsValue> {
+        self.editor
+            .set_extrude_distance(distance as f32)
+            .map_err(|e| JsValue::from_str(&e))
+    }
+
+    /// Type an exact number of loop cuts. Throws a message when it is not a
+    /// whole number in range.
+    pub fn set_loop_cuts(&mut self, cuts: f64) -> Result<(), JsValue> {
+        let range = format!(
+            "loop cuts must be a whole number from 1 to {}",
+            modeler_render::editor::MAX_TYPED_CUTS
+        );
+        if cuts.fract() != 0.0 || !(0.0..=1e6).contains(&cuts) {
+            return Err(JsValue::from_str(&range));
+        }
+        self.editor
+            .set_loop_cuts(cuts as u32)
+            .map_err(|e| JsValue::from_str(&e))
+    }
+
     /// Type an exact bevel width. Throws a plain-words message when it is not
     /// a positive number.
     pub fn set_bevel_width(&mut self, width: f64) -> Result<(), JsValue> {
@@ -191,7 +213,7 @@ impl Viewport {
 
     /// The modes, for highlighting buttons: `{pick: "object"|"vertex"|"edge"|
     /// "face", tool: "move"|"rotate"|"scale"|null, display: "solid"|"wire"|
-    /// "both", box: bool, xray: bool, grid: bool, bevel_segments: n, bevel_width: w,
+    /// "both", box: bool, xray: bool, grid: bool, bevel_segments: n, bevel_width: w, extrude_distance: d, loop_cuts: n,
     /// orientation: "world"|"local"|"view", can_undo: bool, can_redo: bool}`.
     pub fn state(&self) -> js_sys::Object {
         use modeler_core::{GizmoKind, PickMode};
@@ -231,6 +253,13 @@ impl Viewport {
         set("xray", JsValue::from_bool(e.xray()));
         set("grid", JsValue::from_bool(e.show_grid()));
         set("orientation", JsValue::from_str(e.orientation().name()));
+        let distance = e
+            .extrude_distance()
+            .to_string()
+            .parse::<f64>()
+            .unwrap_or(0.0);
+        set("extrude_distance", JsValue::from_f64(distance));
+        set("loop_cuts", JsValue::from_f64(e.loop_cuts() as f64));
         // Through text, so 0.4 stays 0.4 and does not become 0.4000000059604645.
         let width = e.bevel_width().to_string().parse::<f64>().unwrap_or(0.0);
         set("bevel_width", JsValue::from_f64(width));

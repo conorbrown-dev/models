@@ -14,6 +14,7 @@
 //!
 //!   The viewer has no text boxes, so exact bevel numbers are given at start:
 //!     viewer [file] [--bevel-width 0.4] [--bevel-segments 5]
+//!            [--extrude-distance 1.5] [--loop-cuts 3]
 //!
 //!     cargo run -p modeler-render --example viewer
 
@@ -320,6 +321,14 @@ fn main() {
                 .parse::<u32>()
                 .map_err(|_| "bevel segments must be a whole number".to_string())
                 .and_then(|n| app.editor.set_bevel_segments(n)),
+            "--extrude-distance" => value(&mut args)
+                .parse::<f32>()
+                .map_err(|_| "the extrude distance must be a number".to_string())
+                .and_then(|d| app.editor.set_extrude_distance(d)),
+            "--loop-cuts" => value(&mut args)
+                .parse::<u32>()
+                .map_err(|_| "loop cuts must be a whole number".to_string())
+                .and_then(|n| app.editor.set_loop_cuts(n)),
             _ => {
                 app.open_project(arg.into());
                 Ok(())

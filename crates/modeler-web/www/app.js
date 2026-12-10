@@ -73,6 +73,8 @@ try {
     document.querySelector('[data-action="undo"]').disabled = !s.can_undo;
     document.querySelector('[data-action="redo"]').disabled = !s.can_redo;
     // Do not overwrite what is being typed.
+    if (document.activeElement !== $("extrude-distance")) $("extrude-distance").value = s.extrude_distance;
+    if (document.activeElement !== $("loop-cuts")) $("loop-cuts").value = s.loop_cuts;
     if (document.activeElement !== $("bevel-width")) $("bevel-width").value = s.bevel_width;
     if (document.activeElement !== $("bevel-segments")) $("bevel-segments").value = s.bevel_segments;
     $("orientation").textContent = "Axes: " + s.orientation;
@@ -184,6 +186,8 @@ try {
       else if (e.key === "Escape") { box.blur(); refresh(); canvas.focus(); }
     });
   };
+  typed("extrude-distance", v => vp.set_extrude_distance(v));
+  typed("loop-cuts", v => vp.set_loop_cuts(v));
   typed("bevel-width", v => vp.set_bevel_width(v));
   typed("bevel-segments", v => vp.set_bevel_segments(v));
 

@@ -93,6 +93,12 @@ const snap = async (page, name) => {
   await page.fill('#bevel-segments', '5');
   await page.press('#bevel-segments', 'Tab');
   assert.strictEqual((await state()).bevel_segments, 5, 'typed segments are used');
+  await page.fill('#extrude-distance', '1.25');
+  await page.press('#extrude-distance', 'Enter');
+  assert.ok(Math.abs((await state()).extrude_distance - 1.25) < 1e-6, 'typed extrude distance is used');
+  await page.fill('#loop-cuts', '3');
+  await page.press('#loop-cuts', 'Tab');
+  assert.strictEqual((await state()).loop_cuts, 3, 'typed loop cuts are used');
   // Letters typed into a box are not shortcuts for the editor.
   const pickBefore = (await state()).pick;
   await page.focus('#bevel-width');
@@ -103,14 +109,19 @@ const snap = async (page, name) => {
   // Nonsense is explained and changes nothing; the box shows the real value again.
   for (const [box, bad, what] of [['#bevel-width', '-1', /positive/], ['#bevel-width', '0', /positive/],
                                   ['#bevel-segments', '0', /whole number/], ['#bevel-segments', '2.5', /whole number/],
-                                  ['#bevel-segments', '99', /whole number/]]) {
+                                  ['#bevel-segments', '99', /whole number/],
+                                  ['#extrude-distance', '0', /positive/], ['#extrude-distance', '-2', /positive/],
+                                  ['#loop-cuts', '0', /whole number/], ['#loop-cuts', '1.5', /whole number/],
+                                  ['#loop-cuts', '33', /whole number/]]) {
     await page.fill(box, bad);
     await page.press(box, 'Enter');
     assert.match(await toast(), what, `${box}=${bad} explains itself`);
     const s = await state();
-    assert.ok(Math.abs(s.bevel_width - 0.4) < 1e-6 && s.bevel_segments === 5, `${box}=${bad} changes nothing`);
+    assert.ok(Math.abs(s.bevel_width - 0.4) < 1e-6 && s.bevel_segments === 5 &&
+              Math.abs(s.extrude_distance - 1.25) < 1e-6 && s.loop_cuts === 3, `${box}=${bad} changes nothing`);
     await page.waitForTimeout(1400);
-    assert.strictEqual(await page.$eval(box, b => b.value), String(box === '#bevel-width' ? 0.4 : 5), 'box shows the real value again');
+    const real = { '#bevel-width': 0.4, '#bevel-segments': 5, '#extrude-distance': 1.25, '#loop-cuts': 3 }[box];
+    assert.strictEqual(await page.$eval(box, b => b.value), String(real), 'box shows the real value again');
   }
   await page.keyboard.press('Escape');
 

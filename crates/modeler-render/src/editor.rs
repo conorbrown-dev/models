@@ -126,6 +126,13 @@ const HANDLE_REACH: f32 = 10.0;
 /// user types another number. Shift+B bevels twice as wide.
 pub const DEFAULT_BEVEL_WIDTH: f32 = 0.15;
 
+/// How far an extrude pushes, in the object's own units, until the user
+/// types another number. Shift+X pushes inward by the same amount.
+pub const DEFAULT_EXTRUDE_DISTANCE: f32 = 0.5;
+
+/// The most cuts the typed loop-cut count may be (Shift+L doubles it).
+pub const MAX_TYPED_CUTS: u32 = modeler_core::MAX_CUTS / 2;
+
 pub struct Editor {
     scene: Scene,
     history: History,
@@ -138,6 +145,8 @@ pub struct Editor {
     tool: Option<GizmoKind>,
     bevel_segments: u32,
     bevel_width: f32,
+    extrude_distance: f32,
+    loop_cuts: u32,
     orientation: Orientation,
     /// The handle under the mouse, and the one being dragged.
     hover: Option<Handle>,
@@ -171,6 +180,8 @@ impl Editor {
             tool: None,
             bevel_segments: 1,
             bevel_width: DEFAULT_BEVEL_WIDTH,
+            extrude_distance: DEFAULT_EXTRUDE_DISTANCE,
+            loop_cuts: 1,
             orientation: Orientation::World,
             hover: None,
             session: None,
@@ -242,8 +253,10 @@ impl Editor {
     /// A short description of the current modes, for a title or status line.
     pub fn status(&self) -> String {
         format!(
-            "picking {:?} - bevel x{} width {} - handles {}{}{}",
+            "picking {:?} - extrude {} - cuts {} - bevel x{} width {} - handles {}{}{}",
             self.pick_mode,
+            self.extrude_distance,
+            self.loop_cuts,
             self.bevel_segments,
             self.bevel_width,
             self.orientation.name(),
@@ -289,6 +302,39 @@ impl Editor {
             Ok(())
         } else {
             Err("the bevel width must be a positive number".to_string())
+        }
+    }
+
+    /// How far an extrude pushes (Shift+X pulls in by the same amount).
+    pub fn extrude_distance(&self) -> f32 {
+        self.extrude_distance
+    }
+
+    /// Set the extrude distance exactly. Must be a positive, finite number;
+    /// Shift+X is what makes it go inward.
+    pub fn set_extrude_distance(&mut self, distance: f32) -> Result<(), String> {
+        if distance.is_finite() && distance > 0.0 {
+            self.extrude_distance = distance;
+            Ok(())
+        } else {
+            Err("the extrude distance must be a positive number".to_string())
+        }
+    }
+
+    /// How many cuts a loop cut makes (Shift+L makes twice as many).
+    pub fn loop_cuts(&self) -> u32 {
+        self.loop_cuts
+    }
+
+    /// Set the number of cuts a loop cut makes, from 1 to [`MAX_TYPED_CUTS`].
+    pub fn set_loop_cuts(&mut self, cuts: u32) -> Result<(), String> {
+        if (1..=MAX_TYPED_CUTS).contains(&cuts) {
+            self.loop_cuts = cuts;
+            Ok(())
+        } else {
+            Err(format!(
+                "loop cuts must be a whole number from 1 to {MAX_TYPED_CUTS}"
+            ))
         }
     }
 
@@ -552,14 +598,18 @@ impl Editor {
                 .redo(&mut self.scene)
                 .map(|_| ())
                 .map_err(|e| e.to_string()),
-            A::Extrude { inward } => self.with_active("extrude", |s, h, node| {
-                let distance = if inward { -0.5 } else { 0.5 };
-                modeler_core::extrude_selected_faces(s, h, node, distance).map(|_| ())
-            }),
-            A::LoopCut { two } => self.with_active("loop cut", |s, h, node| {
-                modeler_core::loop_cut_selected_edge(s, h, node, if two { 2 } else { 1 })
-                    .map(|_| ())
-            }),
+            A::Extrude { inward } => {
+                let distance = self.extrude_distance * if inward { -1.0 } else { 1.0 };
+                self.with_active("extrude", move |s, h, node| {
+                    modeler_core::extrude_selected_faces(s, h, node, distance).map(|_| ())
+                })
+            }
+            A::LoopCut { two } => {
+                let cuts = self.loop_cuts * if two { 2 } else { 1 };
+                self.with_active("loop cut", move |s, h, node| {
+                    modeler_core::loop_cut_selected_edge(s, h, node, cuts).map(|_| ())
+                })
+            }
             A::Subdivide => self.with_active("subdivide", |s, h, node| {
                 modeler_core::subdivide_node(s, h, node, 1)
             }),
@@ -1118,6 +1168,89 @@ mod tests {
             .is_err());
         assert_eq!(e.bevel_segments(), 5);
         assert!(e.set_bevel_segments(modeler_core::MAX_SEGMENTS).is_ok());
+    }
+
+    fn select_element(e: &mut Editor, kind: modeler_core::ElementKind) {
+        let id = cube_id(e);
+        let after = e
+            .scene()
+            .selection()
+            .with_node(id, SelectOp::Replace)
+            .with_element(modeler_core::Element { node: id, kind }, SelectOp::Add);
+        e.history.select(&mut e.scene, after).unwrap();
+    }
+
+    #[test]
+    fn typed_extrude_distance_is_used_exactly() {
+        let mut e = editor();
+        let id = cube_id(&e);
+        let before = e.scene().get(id).unwrap().mesh.clone().unwrap();
+        let start = before.faces[0]
+            .iter()
+            .fold(Vec3::ZERO, |a, &v| a + before.positions[v as usize])
+            * (1.0 / before.faces[0].len() as f32);
+        let push = |e: &mut Editor, shift: bool| -> f32 {
+            select_element(e, modeler_core::ElementKind::Face(0));
+            e.key("f", NONE);
+            assert!(e.key("x", Modifiers { shift, ctrl: false }));
+            assert!(e.take_message().is_none());
+            // The cap stays selected: how far has it moved along the normal?
+            let mesh = e.scene().get(id).unwrap().mesh.clone().unwrap();
+            let cap = e
+                .scene()
+                .selection()
+                .elements()
+                .find_map(|el| match el.kind {
+                    modeler_core::ElementKind::Face(f) => Some(f as usize),
+                    _ => None,
+                })
+                .unwrap();
+            let centre = mesh.faces[cap]
+                .iter()
+                .fold(Vec3::ZERO, |a, &v| a + mesh.positions[v as usize])
+                * (1.0 / mesh.faces[cap].len() as f32);
+            let along = (centre - start).dot(before.face_normal(0));
+            e.key("z", CTRL);
+            along
+        };
+        assert!((push(&mut e, false) - DEFAULT_EXTRUDE_DISTANCE).abs() < 1e-4);
+        e.set_extrude_distance(1.25).unwrap();
+        assert!(e.status().contains("extrude 1.25"));
+        assert!((push(&mut e, false) - 1.25).abs() < 1e-4);
+        // Shift pulls in by the same typed amount.
+        assert!((push(&mut e, true) + 1.25).abs() < 1e-4);
+        for bad in [0.0, -1.0, f32::NAN, f32::INFINITY] {
+            assert!(e.set_extrude_distance(bad).is_err());
+        }
+        assert_eq!(e.extrude_distance(), 1.25);
+    }
+
+    #[test]
+    fn typed_loop_cut_count_is_used_exactly() {
+        let mut e = editor();
+        let cut = |e: &mut Editor, shift: bool| -> usize {
+            select_element(e, modeler_core::ElementKind::edge(0, 1));
+            e.key("e", NONE);
+            assert!(e.key("l", Modifiers { shift, ctrl: false }));
+            assert!(e.take_message().is_none());
+            let faces = cube_faces(e);
+            e.key("z", CTRL);
+            faces
+        };
+        // Each cut across the cube's four-face loop adds four faces.
+        assert_eq!(cut(&mut e, false), 6 + 4);
+        assert_eq!(cut(&mut e, true), 6 + 8);
+        e.set_loop_cuts(3).unwrap();
+        assert!(e.status().contains("cuts 3"));
+        assert_eq!(cut(&mut e, false), 6 + 12);
+        // Shift doubles whatever was typed.
+        assert_eq!(cut(&mut e, true), 6 + 24);
+        assert!(e.set_loop_cuts(0).is_err());
+        assert!(e.set_loop_cuts(MAX_TYPED_CUTS + 1).is_err());
+        assert_eq!(e.loop_cuts(), 3);
+        // The biggest allowed count, doubled by Shift, is still accepted.
+        e.set_loop_cuts(MAX_TYPED_CUTS).unwrap();
+        assert!(cut(&mut e, true) > 6);
     }
 
     #[test]
