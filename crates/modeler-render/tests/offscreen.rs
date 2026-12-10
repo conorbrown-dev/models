@@ -169,7 +169,7 @@ fn changing_the_image_size_between_frames_works() {
 }
 
 #[test]
-fn a_selected_object_is_drawn_tinted_orange() {
+fn a_selected_object_is_drawn_tinted_violet() {
     let Some(gpu) = gpu() else { return };
     let mut scene = cube_scene();
     let id = scene.nodes().next().unwrap().id;
@@ -186,9 +186,11 @@ fn a_selected_object_is_drawn_tinted_orange() {
     r.set_scene(&scene);
     let tinted = pixel(&render(&mut r, DisplayMode::Solid, false), W / 2, H / 2);
 
-    // Orange means plenty of red and little blue; the plain grey cube has both about equal.
-    assert!(tinted[0] as i32 - tinted[2] as i32 > 60, "{tinted:?}");
-    assert!((plain[0] as i32 - plain[2] as i32).abs() < 30, "{plain:?}");
+    // Violet means plenty of blue and red and little green; the plain grey
+    // cube has all three about equal.
+    let [red, green, blue] = tinted.map(i32::from);
+    assert!(blue - green > 60 && red - green > 40, "{tinted:?}");
+    assert!((plain[1] as i32 - plain[2] as i32).abs() < 30, "{plain:?}");
 
     history.undo(&mut scene).unwrap();
     r.set_scene(&scene);

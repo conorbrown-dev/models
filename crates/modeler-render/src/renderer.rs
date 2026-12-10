@@ -750,8 +750,15 @@ fn transpose(m: &Mat4) -> Mat4 {
     Mat4 { m: out }
 }
 
-/// Selected objects are tinted orange; the active one (the one the
-/// properties panel would show) more strongly.
+/// The colour selected objects are tinted towards. Violet, because no
+/// object colour in [`palette`] is near it (the orange of an orange object
+/// used to swallow an orange highlight), and it stays clear of the red, green
+/// and blue gizmo axes and the red tint on inside-out faces. The selected-face
+/// colour in `shader.wgsl` (`fs_hl_face`) uses the same value.
+const SELECTION_TINT: [f32; 3] = [0.72, 0.2, 1.0];
+
+/// Selected objects are tinted towards [`SELECTION_TINT`]; the active one
+/// (the one the properties panel would show) more strongly.
 fn shade_for_selection(base: [f32; 4], scene: &Scene, id: modeler_core::NodeId) -> [f32; 4] {
     let selection = scene.selection();
     if !selection.contains_node(id) {
@@ -762,11 +769,11 @@ fn shade_for_selection(base: [f32; 4], scene: &Scene, id: modeler_core::NodeId) 
     } else {
         0.5
     };
-    let orange = [1.0, 0.55, 0.1];
+    let tint = SELECTION_TINT;
     [
-        base[0] + (orange[0] - base[0]) * strength,
-        base[1] + (orange[1] - base[1]) * strength,
-        base[2] + (orange[2] - base[2]) * strength,
+        base[0] + (tint[0] - base[0]) * strength,
+        base[1] + (tint[1] - base[1]) * strength,
+        base[2] + (tint[2] - base[2]) * strength,
         base[3],
     ]
 }

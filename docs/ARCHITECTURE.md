@@ -249,9 +249,11 @@ text, as predicted. Not yet run on Windows or macOS.
   camera are tinted red so inside-out geometry is easy to spot.
 - **grid**: computed per pixel in the shader, so it stays crisp, fades with
   distance and needs no geometry. The x axis is red and the z axis is blue.
-- **selection display**: selected objects are tinted orange, the active one
-  more strongly. Selected faces get a translucent orange layer; selected edges
-  and points are drawn as flat quads that stay a fixed number of pixels in size
+- **selection display**: selected objects are tinted violet, the active one
+  more strongly. Violet is used because no object colour is close to it (an
+  orange highlight vanished on the orange sphere). Selected faces get a
+  translucent violet layer; selected edges and points, in lighter violets, are
+  drawn as flat quads that stay a fixed number of pixels in size
   at any zoom. All of it is hidden behind nearer surfaces. Selections that no
   longer fit the mesh are skipped.
 - **overlays**: lines drawn on top of everything with their own colour and
