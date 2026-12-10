@@ -327,6 +327,22 @@ browser without WebGPU gets a plain-words explanation over the empty view.
 (select, extrude, undo, shortcuts, orbit, save, open, a broken file, autosave).
 
 
+## Importing models (`import.rs`, `gltf.rs`)
+
+`import_gltf(bytes, resource)` reads `.glb` and `.gltf` with no dependencies
+(it uses the core's own JSON reader and a small base64 decoder). It gives an
+`Imported` list of nodes (name, parent, transform, optional mesh) and a list of
+plain-language notes about what was left out. `add_to_scene` puts that list into
+a scene as one undoable group and selects the new nodes. Meshes are the
+triangles of each glTF mesh with identical points merged back together (glTF
+repeats a point per normal or texture coordinate), so imported cubes are closed
+and editable. Left out, with a note: materials, textures, cameras, skins,
+animations, lines and points. Refused with a message: Draco or meshopt
+compression, sparse data, integer (quantized) points. `.obj` goes through
+`parse_obj` as a single node. `.fbx` is not supported (proprietary, compressed
+binary; it needs its own decoder) and says so. A `.gltf` that names an outside
+`.bin` is asked for it by name; the page lets you pick both files together.
+
 ## Conventions
 
 - Right-handed coordinates, y up.

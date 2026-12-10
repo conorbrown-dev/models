@@ -102,6 +102,17 @@ try {
     } catch (e) { say("Could not open: " + e); }
     queueRefresh();
   }
+  // Import one model (plus any files picked with it) into the scene.
+  async function importModel() {
+    try {
+      const files = await platform.openModels();
+      if (!files) return;
+      const [model, ...rest] = files;
+      for (const f of rest) vp.import_resource(f.name, f.bytes);
+      say(vp.import_model(model.name, model.bytes), "info");
+    } catch (e) { say("Could not import: " + e); }
+    queueRefresh();
+  }
   async function saveProject(again) {
     try {
       const text = vp.project_text();
@@ -121,6 +132,7 @@ try {
   }
   const commands = {
     open: openProject,
+    import: importModel,
     save: () => saveProject(true),
     saveas: () => saveProject(false),
     restore: async () => {
@@ -198,6 +210,7 @@ try {
     const k = e.key.toLowerCase();
     if (ctrl && k === "s") { e.preventDefault(); commands[e.shiftKey ? "saveas" : "save"](); return; }
     if (ctrl && k === "o") { e.preventDefault(); commands.open(); return; }
+    if (ctrl && k === "i") { e.preventDefault(); commands.import(); return; }
     if (e.altKey) return;
     if (vp.key(e.key, e.shiftKey, ctrl)) { e.preventDefault(); refresh(); }
   });

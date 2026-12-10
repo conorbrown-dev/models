@@ -434,6 +434,89 @@ impl Editor {
         Ok(())
     }
 
+    /// Add a model from a file into the scene as one undoable step, select
+    /// it and bring it into view. The kind of file comes from its name.
+    /// `resources` are neighbouring files a model may name (a `.bin`).
+    /// Returns a plain sentence saying what was added, or what was left out.
+    pub fn import_model(
+        &mut self,
+        file_name: &str,
+        bytes: &[u8],
+        resources: &[(String, Vec<u8>)],
+    ) -> Result<String, String> {
+        let lower = file_name.to_lowercase();
+        let stem = file_name.rsplit_once('.').map_or(file_name, |(s, _)| s);
+        let imported = if lower.ends_with(".glb") || lower.ends_with(".gltf") {
+            let find = |wanted: &str| {
+                let wanted = wanted.rsplit(['/', '\\']).next().unwrap_or(wanted);
+                resources
+                    .iter()
+                    .find(|(n, _)| n.rsplit(['/', '\\']).next() == Some(wanted))
+                    .map(|(_, b)| b.clone())
+            };
+            modeler_core::import_gltf(bytes, &find).map_err(|e| e.to_string())?
+        } else if lower.ends_with(".obj") {
+            let text = std::str::from_utf8(bytes).map_err(|_| "this OBJ file is not text")?;
+            let mesh = modeler_core::obj::parse_obj(text).map_err(|e| e.to_string())?;
+            modeler_core::Imported {
+                nodes: vec![modeler_core::ImportedNode {
+                    name: stem.to_string(),
+                    parent: None,
+                    transform: modeler_core::Transform::IDENTITY,
+                    mesh: Some(mesh),
+                }],
+                notes: Vec::new(),
+            }
+        } else if lower.ends_with(".fbx") {
+            return Err("FBX files are not supported yet. Export the model as glTF (.glb) or OBJ from your 3D program and import that.".into());
+        } else {
+            return Err(format!(
+                "cannot import \"{file_name}\": use a .glb, .gltf or .obj file"
+            ));
+        };
+        let ids = modeler_core::add_to_scene(&mut self.scene, &mut self.history, &imported)
+            .map_err(|e| e.to_string())?;
+        // Bring the new objects into view.
+        let (mut lo, mut hi) = (
+            Vec3::new(f32::MAX, f32::MAX, f32::MAX),
+            Vec3::new(f32::MIN, f32::MIN, f32::MIN),
+        );
+        let mut any = false;
+        for id in &ids {
+            let (Some(node), Ok(world)) = (self.scene.get(*id), self.scene.world_matrix(*id))
+            else {
+                continue;
+            };
+            let Some(mesh) = &node.mesh else { continue };
+            for p in &mesh.positions {
+                let w = world.transform_point(*p);
+                lo = Vec3::new(lo.x.min(w.x), lo.y.min(w.y), lo.z.min(w.z));
+                hi = Vec3::new(hi.x.max(w.x), hi.y.max(w.y), hi.z.max(w.z));
+                any = true;
+            }
+        }
+        if any {
+            self.camera.frame_bounds(lo, hi);
+        }
+        self.scene_changed();
+        let parts = imported.nodes.iter().filter(|n| n.mesh.is_some()).count();
+        let faces: usize = imported
+            .nodes
+            .iter()
+            .filter_map(|n| n.mesh.as_ref())
+            .map(|m| m.faces.len())
+            .sum();
+        let mut said = format!(
+            "Imported {file_name}: {parts} mesh{} with {faces} faces",
+            if parts == 1 { "" } else { "es" }
+        );
+        if !imported.notes.is_empty() {
+            said.push_str(". Left out: ");
+            said.push_str(&imported.notes.join("; "));
+        }
+        Ok(said)
+    }
+
     pub fn replace_scene(&mut self, scene: Scene) {
         self.scene = scene;
         self.history = History::new();
@@ -957,6 +1040,41 @@ mod tests {
         let eye = e.camera().eye();
         e.wheel(3.0);
         assert!(e.camera().eye().length() != eye.length());
+    }
+
+    const TRI_OBJ: &str = "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n";
+
+    #[test]
+    fn imports_an_obj_as_one_undoable_step() {
+        let mut e = Editor::new(demo_scene());
+        let before = e.scene().nodes().count();
+        let said = e
+            .import_model("thing.obj", TRI_OBJ.as_bytes(), &[])
+            .unwrap();
+        assert!(said.contains("thing.obj"), "{said}");
+        assert_eq!(e.scene().nodes().count(), before + 1);
+        assert!(e.is_dirty());
+        assert!(e.scene().nodes().any(|n| n.name == "thing"));
+        e.do_action(Action::Undo);
+        assert_eq!(e.scene().nodes().count(), before);
+    }
+
+    #[test]
+    fn import_refuses_fbx_and_unknown_files_politely() {
+        let mut e = Editor::new(demo_scene());
+        let before = e.scene().nodes().count();
+        let fbx = e
+            .import_model("a.fbx", b"Kaydara FBX Binary", &[])
+            .unwrap_err();
+        assert!(fbx.contains("FBX") && fbx.contains("glTF"), "{fbx}");
+        assert!(e
+            .import_model("a.xyz", b"", &[])
+            .unwrap_err()
+            .contains(".glb"));
+        assert!(e.import_model("a.glb", b"nonsense", &[]).is_err());
+        assert!(e.import_model("a.obj", b"f 1 2 3", &[]).is_err());
+        assert_eq!(e.scene().nodes().count(), before);
+        assert!(!e.is_dirty());
     }
 
     #[test]

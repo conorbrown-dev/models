@@ -8,6 +8,9 @@
 // Every platform offers the same calls:
 //   kind                       "browser" or "tauri"
 //   openProject()              -> { name, text } or null if the person cancelled
+//   openModels()              -> [{ name, bytes: Uint8Array }, ...] (the model first,
+//                                 then any files chosen with it, such as a .bin)
+//                                 or null if cancelled
 //   saveProject(text, name)    -> { name } or null if cancelled; asks where to save
 //   saveProjectAgain(text)     -> { name } or null; saves to the same place if
 //                                 it knows it, otherwise asks like saveProject
@@ -19,6 +22,10 @@
 //                              isDirty() is true
 
 const EXTENSION = "modeler";
+const MODEL_EXTENSIONS = [".glb", ".gltf", ".obj", ".fbx", ".bin"];
+// The model itself first; helper files (.bin) after it.
+const modelFirst = files => files.sort((a, b) => isHelper(a.name) - isHelper(b.name));
+const isHelper = name => name.toLowerCase().endsWith(".bin");
 const FILTERS = [{ name: "Modeler project", extensions: [EXTENSION] }];
 
 // ---- the safety copy: IndexedDB, so a big scene is not limited to the few
@@ -67,6 +74,9 @@ function browserPlatform() {
     input.click();
   });
 
+  const readAll = async files => modelFirst(
+    await Promise.all([...files].map(async f => ({ name: f.name, bytes: new Uint8Array(await f.arrayBuffer()) }))));
+
   const download = (text, name) => {
     const url = URL.createObjectURL(new Blob([text], { type: "application/json" }));
     const a = document.createElement("a");
@@ -76,6 +86,28 @@ function browserPlatform() {
 
   return {
     kind: "browser",
+    async openModels() {
+      if (!window.showOpenFilePicker) {
+        return new Promise(resolve => {
+          const input = document.createElement("input");
+          input.type = "file";
+          input.multiple = true;
+          input.accept = MODEL_EXTENSIONS.join(",");
+          input.onchange = async () => resolve(input.files.length ? await readAll(input.files) : null);
+          input.click();
+        });
+      }
+      try {
+        const handles = await window.showOpenFilePicker({
+          multiple: true,
+          types: [{ description: "3D models (choose a .bin together with a .gltf)", accept: { "application/octet-stream": MODEL_EXTENSIONS } }],
+        });
+        return await readAll(await Promise.all(handles.map(h => h.getFile())));
+      } catch (e) {
+        if (e.name === "AbortError") return null;
+        throw e;
+      }
+    },
     async openProject() {
       if (!window.showOpenFilePicker) { handle = null; return pickWithInput(); }
       try {
@@ -135,6 +167,14 @@ function tauriPlatform() {
   const baseName = p => p.split(/[\\/]/).pop();
   return {
     kind: "tauri",
+    async openModels() {
+      const picked = await dialog.open({
+        multiple: true,
+        filters: [{ name: "3D models (choose a .bin together with a .gltf)", extensions: MODEL_EXTENSIONS.map(e => e.slice(1)) }],
+      });
+      if (!picked || !picked.length) return null;
+      return modelFirst(await Promise.all([].concat(picked).map(async p => ({ name: baseName(p), bytes: await fs.readFile(p) }))));
+    },
     async openProject() {
       const picked = await dialog.open({ multiple: false, filters: FILTERS });
       if (!picked) return null;

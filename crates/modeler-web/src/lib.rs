@@ -24,6 +24,8 @@ pub struct Viewport {
     renderer: Renderer,
     editor: Editor,
     adapter_name: String,
+    /// Neighbouring files handed over for the next model import.
+    import_files: Vec<(String, Vec<u8>)>,
 }
 
 fn err(msg: impl std::fmt::Display) -> JsValue {
@@ -92,6 +94,7 @@ impl Viewport {
             renderer,
             editor,
             adapter_name,
+            import_files: Vec::new(),
         })
     }
 
@@ -339,6 +342,20 @@ impl Viewport {
     /// and changes nothing.
     pub fn load_project_text(&mut self, text: &str) -> Result<(), JsValue> {
         self.editor.load_project_text(text).map_err(err)
+    }
+
+    /// Hand over a file that the next model import may need (a `.bin` next
+    /// to a `.gltf`). Cleared by `import_model`.
+    pub fn import_resource(&mut self, name: &str, bytes: &[u8]) {
+        self.import_files.push((name.to_string(), bytes.to_vec()));
+    }
+
+    /// Add a `.glb`, `.gltf` or `.obj` model to the scene (one undo step).
+    /// Returns a sentence saying what was added or left out; an unusable file
+    /// is refused with a readable message and changes nothing.
+    pub fn import_model(&mut self, name: &str, bytes: &[u8]) -> Result<String, JsValue> {
+        let files = std::mem::take(&mut self.import_files);
+        self.editor.import_model(name, bytes, &files).map_err(err)
     }
 
     /// Draw one frame offscreen and start copying it back. Await the result's

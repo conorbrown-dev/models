@@ -233,6 +233,33 @@ const snap = async (page, name) => {
   await page.waitForFunction(t => vp.project_text() === t, changed, { timeout: 5000 });
   await page.waitForTimeout(150);
   assert.strictEqual(await title(), '\u2022 recovered.modeler - Modeler', 'restored work is unsaved until saved');
+  // Importing a model: a .gltf whose data is in a separate .bin file.
+  const imp = await page.evaluate(() => {
+    const bin = new Uint8Array(42);
+    new Float32Array(bin.buffer, 0, 9).set([0, 0, 0, 1, 0, 0, 0, 1, 0]);
+    new Uint16Array(bin.buffer, 36, 3).set([0, 1, 2]);
+    const gltf = JSON.stringify({
+      asset: { version: '2.0' }, nodes: [{ name: 'tri', mesh: 0 }],
+      meshes: [{ primitives: [{ attributes: { POSITION: 0 }, indices: 1 }] }],
+      accessors: [{ bufferView: 0, componentType: 5126, count: 3, type: 'VEC3' },
+                  { bufferView: 1, componentType: 5123, count: 3, type: 'SCALAR' }],
+      bufferViews: [{ buffer: 0, byteLength: 36 }, { buffer: 0, byteOffset: 36, byteLength: 6 }],
+      buffers: [{ byteLength: 42, uri: 'tri.bin' }],
+    });
+    const enc = new TextEncoder().encode(gltf);
+    let missing = '';
+    try { vp.import_model('tri.gltf', enc); } catch (e) { missing = String(e); }
+    const before = vp.project_text();
+    vp.import_resource('tri.bin', bin);
+    const said = vp.import_model('tri.gltf', enc);
+    let fbx = '';
+    try { vp.import_model('x.fbx', new Uint8Array(4)); } catch (e) { fbx = String(e); }
+    return { missing, said, fbx, grew: vp.project_text() !== before && vp.project_text().includes('"tri"') };
+  });
+  assert.ok(imp.missing.includes('tri.bin'), 'a missing .bin is named: ' + imp.missing);
+  assert.ok(imp.said.includes('1 mesh'), imp.said);
+  assert.ok(imp.grew, 'the model is in the project');
+  assert.ok(imp.fbx.includes('FBX'), imp.fbx);
   // Once saved, closing the tab asks nothing.
   const promptsBefore = leaveLog.length;
   await page.evaluate(() => { window.showSaveFilePicker = undefined; });

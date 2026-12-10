@@ -6,8 +6,10 @@ pub mod bevel;
 pub mod boxselect;
 pub mod edit;
 pub mod gizmo;
+pub mod gltf;
 pub mod halfedge;
 pub mod history;
+pub mod import;
 mod json;
 pub mod math;
 pub mod mesh;
@@ -30,8 +32,10 @@ pub use edit::{
 pub use gizmo::{
     angle_about, axis_param, plane_offset, Axis, Frame, Gizmo, GizmoKind, GizmoLine, Handle,
 };
+pub use gltf::import_gltf;
 pub use halfedge::{FaceId, HalfEdgeError, HalfEdgeId, HalfEdgeMesh, VertexId};
 pub use history::{Command, History};
+pub use import::{add_to_scene, ImportError, Imported, ImportedNode};
 pub use math::{Mat4, Quat, Transform, Vec3};
 pub use mesh::{Mesh, MeshError};
 pub use picking::{pick, pick_mesh, pick_node, select_at, MeshHit, Pick, PickMode, Ray, SceneHit};
