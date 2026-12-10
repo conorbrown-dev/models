@@ -179,6 +179,9 @@ pub enum Delta {
     Translate(Vec3),
     Rotate(Axis, f32),
     ScaleAxis(Axis, f32),
+    /// Stretch along the two axes of the plane facing this axis, by the same
+    /// factor, leaving the third alone.
+    ScalePlane(Axis, f32),
     ScaleUniform(f32),
 }
 
@@ -232,6 +235,21 @@ pub fn delta_matrix_in(pivot: Vec3, frame: &Frame, delta: &Delta) -> Mat4 {
             for col in 0..3 {
                 for row in 0..3 {
                     core.m[col * 4 + row] += k * parts[row] * parts[col];
+                }
+            }
+            about_pivot(core)
+        }
+        Delta::ScalePlane(axis, f) => {
+            // Scale everything by f, then undo that along the facing axis:
+            // f times the identity, plus (1 - f) along the facing direction.
+            let d = frame.axis(axis);
+            let k = 1.0 - f;
+            let mut core = Mat4::IDENTITY;
+            let parts = [d.x, d.y, d.z];
+            for col in 0..3 {
+                for row in 0..3 {
+                    core.m[col * 4 + row] =
+                        if row == col { f } else { 0.0 } + k * parts[row] * parts[col];
                 }
             }
             about_pivot(core)
@@ -316,6 +334,16 @@ impl TransformSession {
                 }
                 session.start_param = t;
             }
+            (GizmoKind::Move, Handle::Plane(a)) => {
+                session.start_arrow = plane_offset(pivot, frame.axis(a), ray)?;
+            }
+            (GizmoKind::Scale, Handle::Plane(a)) => {
+                let arrow = plane_offset(pivot, frame.axis(a), ray)?;
+                if arrow.length() < 1e-4 {
+                    return None;
+                }
+                session.start_arrow = arrow;
+            }
             (GizmoKind::Scale, Handle::Uniform) => {
                 session.start_param = (ndc.0 - pivot_ndc.x).hypot(ndc.1 - pivot_ndc.y);
             }
@@ -367,6 +395,15 @@ impl TransformSession {
         Some(session)
     }
 
+    /// The two axes of the plane facing `a`, in this drag's frame.
+    fn plane_axes(&self, a: Axis) -> (Vec3, Vec3) {
+        match a {
+            Axis::X => (self.frame.y, self.frame.z),
+            Axis::Y => (self.frame.z, self.frame.x),
+            Axis::Z => (self.frame.x, self.frame.y),
+        }
+    }
+
     /// The axes this drag is measured along, fixed when it began.
     pub fn frame(&self) -> Frame {
         self.frame
@@ -381,6 +418,24 @@ impl TransformSession {
                     d = snap_to(d, SNAP_MOVE);
                 }
                 Some(Delta::Translate(self.frame.axis(a) * d))
+            }
+            (GizmoKind::Move, Handle::Plane(a)) => {
+                let now = plane_offset(self.pivot, self.frame.axis(a), ray)?;
+                let mut d = now - self.start_arrow;
+                if snap {
+                    // Snap along each of the plane's own two axes.
+                    let (u, v) = self.plane_axes(a);
+                    d = u * snap_to(d.dot(u), SNAP_MOVE) + v * snap_to(d.dot(v), SNAP_MOVE);
+                }
+                Some(Delta::Translate(d))
+            }
+            (GizmoKind::Scale, Handle::Plane(a)) => {
+                let now = plane_offset(self.pivot, self.frame.axis(a), ray)?;
+                let mut f = now.length() / self.start_arrow.length();
+                if snap {
+                    f = snap_to(f, SNAP_SCALE);
+                }
+                Some(Delta::ScalePlane(a, keep_away_from_zero(f)))
             }
             (GizmoKind::Rotate, Handle::Axis(a)) => {
                 let arrow = plane_offset(self.pivot, self.frame.axis(a), ray)?;
@@ -1227,6 +1282,128 @@ mod tests {
         assert!(w
             .transform_vector(Vec3::new(1.0, 0.0, 0.0))
             .approx_eq(Vec3::new(0.0, 0.0, -1.0), 1e-5));
+    }
+
+    #[test]
+    fn dragging_a_plane_square_moves_in_two_axes_at_once() {
+        let (mut scene, mut history) = (Scene::new(), History::new());
+        let id = add(&mut scene, &mut history, None, at(0.0, 0.0, 0.0));
+        select_nodes(&mut scene, &mut history, &[id]);
+        // The square facing y is the floor plane (x and z).
+        let (session, pivot) = start(
+            &scene,
+            GizmoKind::Move,
+            Handle::Plane(Axis::Y),
+            Vec3::new(0.4, 0.0, 0.4),
+        );
+        let (ray, ndc) = mouse_at(Vec3::new(1.4, 0.0, -0.6));
+        session.update(&mut scene, &ray, ndc, false);
+        let moved = world_pos(&scene, id);
+        assert!(
+            moved.approx_eq(pivot + Vec3::new(1.0, 0.0, -1.0), 1e-3),
+            "{moved:?}"
+        );
+        // Snapping rounds each of the two directions to a quarter.
+        let (ray, ndc) = mouse_at(Vec3::new(1.3, 0.0, -0.45));
+        session.update(&mut scene, &ray, ndc, true);
+        let snapped = world_pos(&scene, id);
+        assert!(
+            // 0.9 along x rounds to 1.0, and -0.85 along z to -0.75.
+            snapped.approx_eq(Vec3::new(1.0, 0.0, -0.75), 1e-3),
+            "{snapped:?}"
+        );
+        // Never off the plane.
+        assert!(snapped.y.abs() < 1e-4);
+    }
+
+    #[test]
+    fn a_plane_square_follows_a_local_frame() {
+        let (mut scene, mut history) = (Scene::new(), History::new());
+        let id = add(
+            &mut scene,
+            &mut history,
+            None,
+            turned(std::f32::consts::FRAC_PI_4),
+        );
+        select_nodes(&mut scene, &mut history, &[id]);
+        let (target, pivot) = transform_target(&scene, PickMode::Object).unwrap();
+        let frame = Frame::from_matrix(&scene.world_matrix(id).unwrap());
+        // The square facing the object's own y: still the floor here, but
+        // its two directions are the object's own x and z.
+        let (ray, ndc) = mouse_at(pivot + frame.x * 0.4 + frame.z * 0.4);
+        let session = TransformSession::begin(
+            &scene,
+            &target,
+            GizmoKind::Move,
+            Handle::Plane(Axis::Y),
+            pivot,
+            frame,
+            &view_proj(),
+            &ray,
+            ndc,
+        )
+        .unwrap();
+        let (ray, ndc) = mouse_at(pivot + frame.x * 1.9 + frame.z * 0.4);
+        session.update(&mut scene, &ray, ndc, true);
+        // Snapped to 1.5 along its own x, nothing along its own z.
+        let moved = world_pos(&scene, id);
+        assert!(moved.approx_eq(pivot + frame.x * 1.5, 1e-3), "{moved:?}");
+    }
+
+    #[test]
+    fn scaling_on_a_plane_square_leaves_the_facing_axis_alone() {
+        let (mut scene, mut history) = (Scene::new(), History::new());
+        let id = add(&mut scene, &mut history, None, at(0.0, 0.0, 0.0));
+        select_nodes(&mut scene, &mut history, &[id]);
+        // Dragging twice as far from the middle doubles it.
+        let (session, _) = start(
+            &scene,
+            GizmoKind::Scale,
+            Handle::Plane(Axis::Y),
+            Vec3::new(0.3, 0.0, 0.4),
+        );
+        let (ray, ndc) = mouse_at(Vec3::new(0.6, 0.0, 0.8));
+        let Delta::ScalePlane(Axis::Y, f) = session.delta(&ray, ndc, false).unwrap() else {
+            panic!()
+        };
+        assert!((f - 2.0).abs() < 1e-3, "{f}");
+        session.apply(&mut scene, &Delta::ScalePlane(Axis::Y, 2.0));
+        let t = scene.get(id).unwrap().transform;
+        assert!(
+            t.scale.approx_eq(Vec3::new(2.0, 1.0, 2.0), 1e-4),
+            "{:?}",
+            t.scale
+        );
+        // The matrix itself: the facing direction is untouched.
+        let m = delta_matrix_in(Vec3::ZERO, &Frame::WORLD, &Delta::ScalePlane(Axis::Z, 3.0));
+        assert!(m
+            .transform_vector(Vec3::new(1.0, 1.0, 1.0))
+            .approx_eq(Vec3::new(3.0, 3.0, 1.0), 1e-5));
+    }
+
+    #[test]
+    fn plane_squares_belong_to_move_and_scale_only() {
+        let (mut scene, mut history) = (Scene::new(), History::new());
+        let id = add(&mut scene, &mut history, None, at(0.0, 0.0, 0.0));
+        select_nodes(&mut scene, &mut history, &[id]);
+        let (target, pivot) = transform_target(&scene, PickMode::Object).unwrap();
+        let (ray, ndc) = mouse_at(Vec3::new(0.4, 0.0, 0.4));
+        let begin = |kind| {
+            TransformSession::begin(
+                &scene,
+                &target,
+                kind,
+                Handle::Plane(Axis::Y),
+                pivot,
+                Frame::WORLD,
+                &view_proj(),
+                &ray,
+                ndc,
+            )
+        };
+        assert!(begin(GizmoKind::Move).is_some());
+        assert!(begin(GizmoKind::Scale).is_some());
+        assert!(begin(GizmoKind::Rotate).is_none());
     }
 
     #[test]

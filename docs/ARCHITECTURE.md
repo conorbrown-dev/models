@@ -190,7 +190,12 @@ text, as predicted. Not yet run on Windows or macOS.
   Add, Remove and Toggle all work, run through the history as one undo step.
   The renderer can draw the rubber-band rectangle itself
   (`ViewportSettings::selection_rect`).
-- **gizmo**: the shape of the move, rotate and scale handles, which handle the
+- **gizmo**: the shape of the move, rotate and scale handles (move and scale
+  also have three small *plane squares*, each named after the axis it faces and
+  coloured like it: dragging one moves on two axes at once, or scales on those
+  two by the same factor, leaving the third alone; the squares sit off the
+  shafts, are hit by being inside them on screen, and lose to a shaft when the
+  mouse is on both), which handle the
   mouse is over (nearest within a few pixels, on screen), and how a drag
   becomes a number: a distance along an axis (the nearest point on the axis
   to the mouse's line of sight), an angle (where the line of sight meets the
@@ -337,7 +342,7 @@ browser without WebGPU gets a plain-words explanation over the empty view.
   clicking just outside the object's outline.
 - Highlighted edges with an end behind the camera are not drawn.
 - Gizmo orientation is world, local or view only (no face-normal or custom
-  orientations), and there are no plane handles or free move yet. Scaling a
+  orientations), and there is no free (screen-space) move yet. Scaling a
   turned object along a world axis would need a shear, which an object's
   position, rotation and scale cannot hold, so the shear is dropped and the
   result is approximate. A rotation ring cannot be dragged when the camera is

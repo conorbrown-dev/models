@@ -836,16 +836,17 @@ impl Editor {
     }
 }
 
-/// Red, green and blue for x, y and z; white for the middle handle; yellow
+/// Red, green and blue for x, y and z (and the squares facing them); white for the middle handle; yellow
 /// for the one being used.
 fn handle_color(handle: Handle, lit: bool) -> [f32; 4] {
     if lit {
         return [1.0, 0.9, 0.25, 1.0];
     }
     match handle {
-        Handle::Axis(Axis::X) => [0.93, 0.27, 0.27, 1.0],
-        Handle::Axis(Axis::Y) => [0.5, 0.85, 0.3, 1.0],
-        Handle::Axis(Axis::Z) => [0.3, 0.55, 1.0, 1.0],
+        // A square has the colour of the axis it faces.
+        Handle::Axis(Axis::X) | Handle::Plane(Axis::X) => [0.93, 0.27, 0.27, 1.0],
+        Handle::Axis(Axis::Y) | Handle::Plane(Axis::Y) => [0.5, 0.85, 0.3, 1.0],
+        Handle::Axis(Axis::Z) | Handle::Plane(Axis::Z) => [0.3, 0.55, 1.0, 1.0],
         Handle::Uniform => [0.9, 0.9, 0.9, 1.0],
     }
 }
@@ -1251,6 +1252,57 @@ mod tests {
         // The biggest allowed count, doubled by Shift, is still accepted.
         e.set_loop_cuts(MAX_TYPED_CUTS).unwrap();
         assert!(cut(&mut e, true) > 6);
+    }
+
+    #[test]
+    fn dragging_a_plane_square_moves_in_two_directions() {
+        let mut e = editor();
+        let id = cube_id(&e);
+        e.select_object(id, SelectOp::Replace);
+        e.key("m", NONE);
+        let start = e.scene().get(id).unwrap().transform.translation;
+        let gizmo = e.gizmo().unwrap();
+        // The square facing z, in the middle of its four corners.
+        let c = gizmo.plane_corners(Axis::Z);
+        let grab = screen(&e, (c[0] + c[2]) * 0.5);
+        e.pointer_move(grab.0, grab.1, NONE);
+        assert_eq!(e.hover, Some(Handle::Plane(Axis::Z)));
+        e.pointer_down(grab.0, grab.1, Button::Left);
+        e.pointer_move(grab.0 + 60.0, grab.1 - 40.0, NONE);
+        let moved = e.scene().get(id).unwrap().transform.translation - start;
+        // Both x and y changed, z did not.
+        assert!(moved.x > 0.1 && moved.y > 0.05, "{moved:?}");
+        assert!(moved.z.abs() < 1e-3, "{moved:?}");
+        // The square lights up while it is used.
+        let lit = e
+            .frame_settings()
+            .overlay_lines
+            .iter()
+            .any(|l| l.color == [1.0, 0.9, 0.25, 1.0]);
+        assert!(lit);
+        e.pointer_up(grab.0 + 60.0, grab.1 - 40.0, Button::Left, NONE);
+        e.key("z", CTRL);
+        assert!(e
+            .scene()
+            .get(id)
+            .unwrap()
+            .transform
+            .translation
+            .approx_eq(start, 1e-5));
+        // And the same square scales on both of its axes.
+        e.key("c", NONE);
+        let gizmo = e.gizmo().unwrap();
+        let c = gizmo.plane_corners(Axis::Z);
+        let grab = screen(&e, (c[0] + c[2]) * 0.5);
+        e.pointer_move(grab.0, grab.1, NONE);
+        assert_eq!(e.hover, Some(Handle::Plane(Axis::Z)));
+        let before = e.scene().get(id).unwrap().transform.scale;
+        e.pointer_down(grab.0, grab.1, Button::Left);
+        e.pointer_move(grab.0 + 40.0, grab.1, NONE);
+        let s = e.scene().get(id).unwrap().transform.scale;
+        assert!(s.x > before.x * 1.05 && s.y > before.y * 1.05, "{s:?}");
+        assert!((s.z - before.z).abs() < 1e-3, "{s:?}");
+        e.pointer_up(grab.0 + 40.0, grab.1, Button::Left, NONE);
     }
 
     #[test]

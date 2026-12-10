@@ -109,6 +109,10 @@ pub enum GizmoKind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Handle {
     Axis(Axis),
+    /// A small square that works on two axes at once: named after the axis
+    /// it faces, so `Plane(Y)` is the flat square lying in the x-z plane.
+    /// Move and scale have them; rotation already works in planes.
+    Plane(Axis),
     /// The small square in the middle of the scale gizmo: stretches evenly
     /// along all three axes.
     Uniform,
@@ -135,6 +139,12 @@ pub struct Gizmo {
 }
 
 const RING_SEGMENTS: usize = 64;
+
+/// Where a plane handle's square starts and ends along each of its two axes,
+/// as a fraction of the gizmo size. It sits off the axis shafts so they stay
+/// easy to grab.
+const PLANE_NEAR: f32 = 0.25;
+const PLANE_FAR: f32 = 0.5;
 
 /// The two directions at right angles to `axis`, used to draw its ring.
 fn ring_basis(frame: &Frame, axis: Axis) -> (Vec3, Vec3) {
@@ -186,6 +196,28 @@ impl Gizmo {
                         width_px: tip_width,
                     });
                 }
+                for axis in Axis::ALL {
+                    let (u, v) = ring_basis(&self.frame, axis);
+                    let corner = |a: f32, b: f32| p + (u * a + v * b) * s;
+                    let (n, f) = (PLANE_NEAR, PLANE_FAR);
+                    let handle = Handle::Plane(axis);
+                    let square = [corner(n, n), corner(f, n), corner(f, f), corner(n, f)];
+                    for i in 0..4 {
+                        out.push(GizmoLine {
+                            a: square[i],
+                            b: square[(i + 1) % 4],
+                            handle,
+                            width_px: 2.5,
+                        });
+                    }
+                    // A fat stroke across it, so the square looks solid.
+                    out.push(GizmoLine {
+                        a: corner(n * 1.5, n * 1.5),
+                        b: corner(f * 0.92, f * 0.92),
+                        handle,
+                        width_px: 9.0,
+                    });
+                }
                 if kind == GizmoKind::Scale {
                     // A short stub, drawn as a fat blob at the centre.
                     out.push(GizmoLine {
@@ -217,6 +249,14 @@ impl Gizmo {
         out
     }
 
+    /// The four corners of a plane handle's square, in world space.
+    pub fn plane_corners(&self, axis: Axis) -> [Vec3; 4] {
+        let (u, v) = ring_basis(&self.frame, axis);
+        let corner = |a: f32, b: f32| self.pivot + (u * a + v * b) * self.size;
+        let (n, f) = (PLANE_NEAR, PLANE_FAR);
+        [corner(n, n), corner(f, n), corner(f, f), corner(n, f)]
+    }
+
     /// Which handle is under the mouse, if any. `mouse_px` and the result of
     /// projecting through `view_proj` are both in pixels of a `viewport`-sized
     /// window; handles within `tolerance_px` of the mouse count.
@@ -241,6 +281,10 @@ impl Gizmo {
         };
         let mut best: Option<(f32, Handle)> = None;
         for line in self.lines(kind) {
+            // Plane squares are tested as solid areas below, not as lines.
+            if matches!(line.handle, Handle::Plane(_)) {
+                continue;
+            }
             let (Some(a), Some(b)) = (to_px(line.a), to_px(line.b)) else {
                 continue;
             };
@@ -256,8 +300,43 @@ impl Gizmo {
                 best = Some((d, line.handle));
             }
         }
+        if best.is_none() && kind != GizmoKind::Rotate {
+            // Nothing else is near: is the mouse on one of the squares?
+            for axis in Axis::ALL {
+                let corners: Option<Vec<(f32, f32)>> =
+                    self.plane_corners(axis).iter().map(|&c| to_px(c)).collect();
+                let Some(poly) = corners else { continue };
+                let inside = point_in_convex(mouse_px, &poly);
+                let near_edge = (0..4)
+                    .map(|i| distance_to_segment(mouse_px, poly[i], poly[(i + 1) % 4]))
+                    .fold(f32::MAX, f32::min)
+                    <= tolerance_px;
+                if inside || near_edge {
+                    return Some(Handle::Plane(axis));
+                }
+            }
+        }
         best.map(|(_, h)| h)
     }
+}
+
+/// Is the point inside the polygon, whichever way round its corners go?
+/// The polygon must be convex (the squares are, even in perspective).
+fn point_in_convex(p: (f32, f32), poly: &[(f32, f32)]) -> bool {
+    let mut sign = 0.0f32;
+    for i in 0..poly.len() {
+        let (a, b) = (poly[i], poly[(i + 1) % poly.len()]);
+        let cross = (b.0 - a.0) * (p.1 - a.1) - (b.1 - a.1) * (p.0 - a.0);
+        if cross.abs() < 1e-9 {
+            continue;
+        }
+        if sign == 0.0 {
+            sign = cross.signum();
+        } else if cross.signum() != sign {
+            return false;
+        }
+    }
+    true
 }
 
 fn distance_to_segment(p: (f32, f32), a: (f32, f32), b: (f32, f32)) -> f32 {
@@ -371,12 +450,15 @@ mod tests {
     #[test]
     fn line_counts() {
         let g = Gizmo::new(Vec3::ZERO, 1.0);
-        assert_eq!(g.lines(GizmoKind::Move).len(), 6);
-        assert_eq!(g.lines(GizmoKind::Scale).len(), 7);
+        // Each plane square is four edges and one fat stroke.
+        assert_eq!(g.lines(GizmoKind::Move).len(), 6 + 15);
+        assert_eq!(g.lines(GizmoKind::Scale).len(), 7 + 15);
         assert_eq!(g.lines(GizmoKind::Rotate).len(), 3 * RING_SEGMENTS);
         // Every move handle lies along its own axis.
         for l in g.lines(GizmoKind::Move) {
-            let Handle::Axis(a) = l.handle else { panic!() };
+            let Handle::Axis(a) = l.handle else {
+                continue;
+            };
             let d = (l.b - l.a).normalized();
             assert!(d.approx_eq(a.direction(), 1e-5));
         }
@@ -422,7 +504,9 @@ mod tests {
         let frame = Frame::from_two(Vec3::new(0.0, 0.0, -1.0), Vec3::new(0.0, 1.0, 0.0)).unwrap();
         let g = Gizmo::new(Vec3::ZERO, 1.0).with_frame(frame);
         for l in g.lines(GizmoKind::Move) {
-            let Handle::Axis(a) = l.handle else { panic!() };
+            let Handle::Axis(a) = l.handle else {
+                continue;
+            };
             assert!((l.b - l.a).normalized().approx_eq(frame.axis(a), 1e-5));
         }
         // The ring of the frame's y axis still lies flat, the others stand up.
@@ -459,6 +543,85 @@ mod tests {
         // Two directions along the same line, or a missing one, cannot make a frame.
         assert!(Frame::from_two(Vec3::new(1.0, 0.0, 0.0), Vec3::new(2.0, 0.0, 0.0)).is_none());
         assert!(Frame::from_two(Vec3::ZERO, Vec3::new(0.0, 1.0, 0.0)).is_none());
+    }
+
+    #[test]
+    fn picking_plane_squares() {
+        let (vp, size) = front_view();
+        let g = Gizmo::new(Vec3::ZERO, 1.0);
+        let at = |p: Vec3| px(&vp, size, p);
+        // The square in the x-y plane faces z; its middle is well inside.
+        for kind in [GizmoKind::Move, GizmoKind::Scale] {
+            assert_eq!(
+                g.hit(kind, &vp, size, at(Vec3::new(0.38, 0.38, 0.0)), 8.0),
+                Some(Handle::Plane(Axis::Z)),
+                "{kind:?}"
+            );
+        }
+        // Seen from the front the other two squares are edge-on lines along
+        // z, which has no extent on screen: only the facing one can be hit
+        // in its middle. Its corners-side works too.
+        assert_eq!(
+            g.hit(
+                GizmoKind::Move,
+                &vp,
+                size,
+                at(Vec3::new(0.3, 0.45, 0.0)),
+                8.0
+            ),
+            Some(Handle::Plane(Axis::Z))
+        );
+        // Axis shafts still win over a square when the mouse is on them.
+        assert_eq!(
+            g.hit(
+                GizmoKind::Move,
+                &vp,
+                size,
+                at(Vec3::new(0.6, 0.0, 0.0)),
+                8.0
+            ),
+            Some(Handle::Axis(Axis::X))
+        );
+        // Outside every square and shaft.
+        assert_eq!(
+            g.hit(
+                GizmoKind::Move,
+                &vp,
+                size,
+                at(Vec3::new(0.12, 0.9, 0.0)),
+                6.0
+            ),
+            None
+        );
+        // Rotation has no squares.
+        assert_ne!(
+            g.hit(
+                GizmoKind::Rotate,
+                &vp,
+                size,
+                at(Vec3::new(0.38, 0.38, 0.0)),
+                4.0
+            ),
+            Some(Handle::Plane(Axis::Z))
+        );
+        // A turned frame turns the squares with it.
+        let frame = Frame::from_two(Vec3::new(0.0, 0.0, -1.0), Vec3::new(0.0, 1.0, 0.0)).unwrap();
+        let turned = Gizmo::new(Vec3::ZERO, 1.0).with_frame(frame);
+        // Its z-facing square now lies where the world y-z plane is.
+        let corners = turned.plane_corners(Axis::Z);
+        let middle = (corners[0] + corners[2]) * 0.5;
+        assert!(middle.x.abs() < 1e-5, "{middle:?}");
+    }
+
+    #[test]
+    fn convex_point_test_works_either_way_round() {
+        let square = [(0.0, 0.0), (4.0, 0.0), (4.0, 4.0), (0.0, 4.0)];
+        let reversed = [(0.0, 0.0), (0.0, 4.0), (4.0, 4.0), (4.0, 0.0)];
+        for poly in [&square, &reversed] {
+            assert!(point_in_convex((2.0, 2.0), poly));
+            assert!(!point_in_convex((5.0, 2.0), poly));
+            assert!(!point_in_convex((2.0, -0.1), poly));
+        }
     }
 
     #[test]
