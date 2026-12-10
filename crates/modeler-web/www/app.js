@@ -198,4 +198,10 @@ try {
   window.result = { ok: false, error: String(e), hasWebGPU: !!navigator.gpu };
   // The browser/web view name helps when reporting which platforms work.
   status.textContent = "failed: " + e + "  [" + platform.kind + "; " + navigator.userAgent + "]";
+  // Say it in plain words over the empty view, for visitors who are not developers.
+  $("unsupported-why").textContent = navigator.gpu
+    ? "Your browser has WebGPU, but it could not be started on this computer."
+    : "This browser does not offer WebGPU.";
+  $("unsupported-detail").textContent = String(e) + " [" + platform.kind + "; " + navigator.userAgent + "]";
+  $("unsupported").style.display = "flex";
 }

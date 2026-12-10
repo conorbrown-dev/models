@@ -60,3 +60,5 @@ page in a desktop window. Both have a toolbar with every tool, an outliner, and
 the same keys as the viewer. Ctrl+S saves, Ctrl+Shift+S saves as, Ctrl+O opens a
 `.modeler` file, and unsaved work is kept as a safety copy that the next visit
 offers back with a "Restore autosave" button.
+
+`crates\modeler-web\dist.ps1` builds the hosted version into `dist\web` (see HOSTING.md).

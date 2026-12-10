@@ -3,6 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="A 3D modeling app that runs in your browser.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 32 32%27%3E%3Cpath d=%27M16 3l12 7v12l-12 7-12-7V10z%27 fill=%27%23b0b4c0%27/%3E%3Cpath d=%27M16 16l12-6v12l-12 7z%27 fill=%27%23808390%27/%3E%3Cpath d=%27M16 3l12 7-12 6-12-6z%27 fill=%27%23cdd2de%27/%3E%3C/svg%3E">
 <title>Modeler</title>
 <style>
   html, body { margin: 0; height: 100%; background: #1c1d22; color: #d6d8df;
@@ -35,6 +37,11 @@
   #toast { position: absolute; left: 50%; top: 12px; transform: translateX(-50%);
            padding: 6px 12px; background: #7a2a2a; border-radius: 4px; display: none; }
   #toast.info { background: #2a4a7a; }
+  #unsupported { position: absolute; inset: 0; display: none; align-items: center;
+                 justify-content: center; background: #1c1d22; padding: 24px; }
+  #unsupported > div { max-width: 460px; line-height: 1.5; }
+  #unsupported h2 { margin: 0 0 8px; font-size: 18px; }
+  #unsupported small { color: #8b8fa0; word-break: break-word; }
 </style>
 </head>
 <body>
@@ -81,6 +88,14 @@
       <canvas id="view" tabindex="0"></canvas>
       <div id="status">starting…</div>
       <div id="toast"></div>
+      <div id="unsupported"><div>
+        <h2>The 3D view could not start</h2>
+        <p id="unsupported-why"></p>
+        <p>Modeler draws with WebGPU. Recent <b>Chrome</b> and <b>Edge</b> have it,
+           and so does <b>Safari 26</b> or later. Firefox does not turn it on by default yet.
+           Updating your browser or its graphics driver often fixes this.</p>
+        <p><small id="unsupported-detail"></small></p>
+      </div></div>
     </div>
   </div>
 </div>

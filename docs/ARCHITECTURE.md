@@ -263,6 +263,10 @@ edited, and offers "Restore autosave" at the next start. It rebuilds the
 project text to compare, which will want a cheaper change counter for very
 large scenes. There is no "unsaved changes" warning yet.
 
+The hosted build is `crates/modeler-web/dist.sh` / `dist.ps1`, which writes a
+self-contained folder `dist/web` for any static host (see docs/HOSTING.md). A
+browser without WebGPU gets a plain-words explanation over the empty view.
+
 `crates/modeler-web/tests/browser.js` drives the page in headless Chromium
 (select, extrude, undo, shortcuts, orbit, save, open, a broken file, autosave).
 

@@ -3,7 +3,8 @@
 // refusing a broken file, and the autosave safety copy.
 //
 //   crates/modeler-web/build.sh          # build the WebAssembly first
-//   node crates/modeler-web/tests/browser.js
+//   node crates/modeler-web/tests/browser.js            # test www/
+//   node crates/modeler-web/tests/browser.js dist/web   # test the hosted build
 //
 // Needs Playwright with its Chromium (`npm i -g playwright`, and NODE_PATH
 // pointing at the global modules if it is installed globally). The page is
@@ -17,7 +18,7 @@ const os = require('os');
 const path = require('path');
 const assert = require('assert');
 
-const root = path.join(__dirname, '..', 'www');
+const root = path.resolve(process.argv[2] || path.join(__dirname, '..', 'www'));
 const out = fs.mkdtempSync(path.join(os.tmpdir(), 'modeler-web-'));
 const types = { '.html': 'text/html', '.js': 'text/javascript', '.wasm': 'application/wasm' };
 const server = http.createServer((req, res) => {
@@ -48,7 +49,22 @@ const snap = async (page, name) => {
 
 (async () => {
   await new Promise(r => server.listen(0, r));
-  const { browser, page } = await launch('http://localhost:' + server.address().port + '/index.html');
+  const base = 'http://localhost:' + server.address().port + '/index.html';
+
+  // A browser with no usable WebGPU gets a plain-words explanation, not a blank page.
+  {
+    const bare = await chromium.launch({ args: ['--no-sandbox', '--disable-gpu', '--disable-features=Vulkan,WebGPU'] });
+    const p = await bare.newPage();
+    await p.goto(base);
+    await p.waitForFunction(() => window.result && (window.result.ok || window.result.error), null, { timeout: 30000 });
+    assert.ok(!(await p.evaluate(() => window.result.ok)), 'this browser was meant to have no WebGPU');
+    await p.waitForSelector('#unsupported', { state: 'visible' });
+    assert.match(await p.textContent('#unsupported'), /could not start/);
+    assert.match(await p.textContent('#unsupported-why'), /WebGPU/);
+    await bare.close();
+  }
+
+  const { browser, page } = await launch(base);
   const box = await page.locator('#view').boundingBox();
   const click = (x, y, o = {}) => page.mouse.click(box.x + x, box.y + y, o);
   const active = () => page.$$eval('#outline li.active', l => l.map(x => x.textContent));
