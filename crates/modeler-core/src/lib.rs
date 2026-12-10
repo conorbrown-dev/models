@@ -19,6 +19,7 @@ pub mod scene;
 pub mod selection;
 pub mod subdivide;
 pub mod transform_tool;
+pub mod vertex_bevel;
 
 pub use bevel::{bevel_edges, bevel_edges_rounded, bevel_selected_edges, Bevel, MAX_SEGMENTS};
 pub use boxselect::{box_pick, box_select, BoxHit, ScreenRect, Visibility};
@@ -39,3 +40,4 @@ pub use transform_tool::{
     delta_matrix, transform_target, Delta, TransformSession, TransformTarget, SNAP_MOVE,
     SNAP_ROTATE_DEGREES, SNAP_SCALE, UNIFORM_SCALE_SOFTNESS,
 };
+pub use vertex_bevel::{bevel_selected_vertices, bevel_vertices, VertexBevel};

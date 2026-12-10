@@ -51,7 +51,8 @@ pub enum Action {
     },
     /// Smooth the active object once.
     Subdivide,
-    /// Bevel the selected edges, narrow or wide.
+    /// Bevel the selected edges (or, in point mode, the selected points),
+    /// narrow or wide.
     Bevel {
         wide: bool,
     },
@@ -514,6 +515,14 @@ impl Editor {
             A::Subdivide => self.with_active("subdivide", |s, h, node| {
                 modeler_core::subdivide_node(s, h, node, 1)
             }),
+            // In point mode the bevel cuts the selected corners off; in the
+            // other modes it rounds the selected edges.
+            A::Bevel { wide } if self.pick_mode == PickMode::Vertex => {
+                let width = if wide { 0.3 } else { 0.15 };
+                self.with_active("bevel points", move |s, h, node| {
+                    modeler_core::bevel_selected_vertices(s, h, node, width).map(|_| ())
+                })
+            }
             A::Bevel { wide } => {
                 let (width, segments) = (if wide { 0.3 } else { 0.15 }, self.bevel_segments);
                 self.with_active("bevel", move |s, h, node| {
@@ -873,6 +882,36 @@ mod tests {
         e.key("z", CTRL);
         e.key("y", CTRL);
         assert_eq!(cube_faces(&e), 10);
+    }
+
+    #[test]
+    fn b_in_point_mode_cuts_selected_corners_off() {
+        let mut e = editor();
+        let id = cube_id(&e);
+        e.key("v", NONE);
+        let after = e
+            .scene()
+            .selection()
+            .with_node(id, SelectOp::Add)
+            .with_element(
+                modeler_core::Element {
+                    node: id,
+                    kind: modeler_core::ElementKind::Vertex(0),
+                },
+                SelectOp::Add,
+            );
+        e.history.select(&mut e.scene, after).unwrap();
+        assert_eq!(cube_faces(&e), 6);
+        assert!(e.key("b", NONE));
+        assert!(e.take_message().is_none());
+        assert_eq!(cube_faces(&e), 7);
+        e.key("z", CTRL);
+        assert_eq!(cube_faces(&e), 6);
+        // In edge mode the same key bevels edges, so a corner is not cut.
+        e.key("e", NONE);
+        e.key("b", NONE);
+        assert!(e.take_message().is_some(), "no edges are selected");
+        assert_eq!(cube_faces(&e), 6);
     }
 
     #[test]

@@ -162,6 +162,17 @@ text, as predicted. Not yet run on Windows or macOS.
   creases). The dome is used only when the outline really is ball-like and the
   dome bulges toward the old corner; flat or odd outlines keep one flat cap
   face. One segment gives exactly the old flat bevel.
+- **vertex bevel** (`vertex_bevel.rs`): cuts a corner off. Each chosen point
+  is replaced by a small flat face: on every edge meeting the point a new
+  point is placed `width` along the edge, each surrounding face swaps its
+  corner for the two new points beside it, and the new points in order form
+  the cap (pointing outward; tested on a cube against the exact volume).
+  Neighbouring chosen points each take a bite of their shared edge, and the
+  bites together must fit or it is refused (`WidthTooLarge`). Points on open
+  borders are refused. When the surrounding faces are not flat (a sphere's
+  pole) the cap is not exactly flat. The caps become the selection; one undo
+  step. In the editor, B in point mode (V) does this instead of the edge bevel.
+  Not done yet: rounded (multi-segment) vertex bevels.
 - **boxselect**: drag a rectangle on screen and select what is inside, for
   objects, points, edges or faces. Points count if they land in the box, edges
   if any part passes through it, faces if their centre is inside, objects if
@@ -331,8 +342,8 @@ browser without WebGPU gets a plain-words explanation over the empty view.
 
 1. Prove the viewport inside Tauri's web view on Windows and macOS (shell is decided; see above).
 2. Pixel-tolerance picking; lasso and paint select.
-3. Bevelling vertices, and domes for odd corners of rounded bevels (corners
-   that are not ball-like still get one flat cap).
+3. Rounded vertex bevels, and domes for odd corners of rounded bevels
+   (corners that are not ball-like still get one flat cap).
    (Extrude, loop cut, bevel with segments and corner domes, and subdivision
    are done.)
    Subdivision could also get edge creases and a live "modifier" form that

@@ -35,6 +35,8 @@ pub enum EditError {
     TooLarge,
     /// The edge given does not exist in the mesh.
     EdgeNotFound(u32, u32),
+    /// The point given is not used by any face.
+    VertexNotFound(u32),
     /// The ring of faces would pass through the same face twice (once along
     /// each direction), which cannot be split cleanly.
     LoopCrossesItself,
@@ -79,6 +81,7 @@ impl std::fmt::Display for EditError {
             EditError::BadCorner(v) => write!(f, "the corner at point {v} cannot be bevelled"),
             EditError::ZeroCuts => write!(f, "a loop cut needs at least one cut"),
             EditError::EdgeNotFound(a, b) => write!(f, "there is no edge between {a} and {b}"),
+            EditError::VertexNotFound(v) => write!(f, "point {v} is not used by any face"),
             EditError::LoopCrossesItself => write!(f, "the edge loop crosses itself"),
             EditError::NeedOneEdge(n) => {
                 write!(f, "select exactly one edge to cut (found {n})")
