@@ -221,6 +221,8 @@ try {
     return [(e.clientX - r.left) * canvas.width / r.width, (e.clientY - r.top) * canvas.height / r.height];
   };
   canvas.addEventListener("pointerdown", e => {
+    // Without this the browser starts selecting page text as you drag.
+    e.preventDefault();
     canvas.setPointerCapture(e.pointerId);
     canvas.focus();
     vp.pointer_down(...at(e), e.button);
@@ -235,6 +237,9 @@ try {
     queueRefresh();
   });
   canvas.addEventListener("contextmenu", e => e.preventDefault());
+  canvas.addEventListener("mousedown", e => e.preventDefault());
+  canvas.addEventListener("selectstart", e => e.preventDefault());
+  canvas.addEventListener("dragstart", e => e.preventDefault());
   canvas.addEventListener("wheel", e => {
     e.preventDefault();
     vp.wheel(e.deltaMode === 1 ? -e.deltaY : -e.deltaY / 100);
