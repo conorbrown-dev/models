@@ -66,7 +66,7 @@ pub fn bevel_vertices_rounded(
         return Err(EditError::TooLarge);
     }
     if vertices.is_empty() {
-        return Err(EditError::NothingSelected);
+        return Err(EditError::NoPointsSelected);
     }
     if width.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) || !width.is_finite() {
         return Err(EditError::InvalidWidth);
@@ -365,7 +365,7 @@ mod tests {
     fn errors() {
         assert_eq!(
             bevel_vertices(&cube(), &[], 0.3).unwrap_err(),
-            EditError::NothingSelected
+            EditError::NoPointsSelected
         );
         for w in [0.0, -1.0, f32::NAN, f32::INFINITY] {
             assert_eq!(
@@ -568,7 +568,7 @@ mod tests {
         history.select(&mut scene, after).unwrap();
         assert_eq!(
             bevel_selected_vertices(&mut scene, &mut history, id, 0.5, 1).unwrap_err(),
-            EditError::NothingSelected
+            EditError::NoPointsSelected
         );
         assert_eq!(faces(&scene), 7);
     }

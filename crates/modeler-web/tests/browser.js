@@ -1,6 +1,7 @@
 // End-to-end check of the web page in headless Chromium: selecting, extruding,
-// undo/redo, keyboard shortcuts, orbiting, saving and opening project files,
-// refusing a broken file, and the autosave safety copy.
+// bevelling a face, undo/redo, keyboard shortcuts and the drag tool buttons,
+// orbiting, saving and opening project files, refusing a broken file, and the
+// autosave safety copy.
 //
 //   crates/modeler-web/build.sh          # build the WebAssembly first
 //   node crates/modeler-web/tests/browser.js            # test www/
@@ -156,6 +157,15 @@ const snap = async (page, name) => {
   await page.waitForTimeout(100);
   assert.strictEqual(await title(), '\u2022 untitled.modeler - Modeler');
 
+  // B with the face still selected bevels its rim (it used to say "no faces
+  // selected"); undo takes it back.
+  await page.keyboard.press('b');
+  await page.waitForTimeout(100);
+  assert.doesNotMatch(await toast(), /bevel/, 'face bevel should work: ' + await toast());
+  assert.notStrictEqual(await page.evaluate(() => vp.project_text()), extruded);
+  await page.keyboard.press('Control+z');
+  assert.strictEqual(await page.evaluate(() => vp.project_text()), extruded);
+
   // Closing the tab with unsaved work asks first; the page survives a "stay".
   leaving = 'stay';
   await page.close({ runBeforeUnload: true });
@@ -171,6 +181,13 @@ const snap = async (page, name) => {
   assert.ok(await page.$eval('[data-tool=move]', b => b.classList.contains('on')));
   await page.keyboard.press('m');
   assert.ok(await page.$eval('[data-tool=move]', b => !b.classList.contains('on')));
+  await page.keyboard.press('d');
+  assert.ok(await page.$eval('[data-tool=extrude]', b => b.classList.contains('on')));
+  await page.click('[data-tool=bevel]');
+  assert.ok(await page.$eval('[data-tool=bevel]', b => b.classList.contains('on')));
+  assert.ok(await page.$eval('[data-tool=extrude]', b => !b.classList.contains('on')));
+  await page.keyboard.press('w');
+  assert.ok(await page.$eval('[data-tool=bevel]', b => !b.classList.contains('on')));
 
   // Orbit by dragging; the picture changes.
   const before = await page.evaluate(() => window.snapshot());

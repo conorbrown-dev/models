@@ -13,6 +13,7 @@ pub mod import;
 mod json;
 pub mod math;
 pub mod mesh;
+pub mod mesh_tool;
 pub mod obj;
 pub mod picking;
 pub mod primitives;
@@ -23,7 +24,10 @@ pub mod subdivide;
 pub mod transform_tool;
 pub mod vertex_bevel;
 
-pub use bevel::{bevel_edges, bevel_edges_rounded, bevel_selected_edges, Bevel, MAX_SEGMENTS};
+pub use bevel::{
+    bevel_edges, bevel_edges_rounded, bevel_faces_rounded, bevel_selected_edges,
+    bevel_selected_faces, Bevel, MAX_SEGMENTS,
+};
 pub use boxselect::{box_pick, box_select, BoxHit, ScreenRect, Visibility};
 pub use edit::{
     extrude_faces, extrude_faces_along_normal, extrude_selected_faces, loop_cut,
@@ -38,6 +42,7 @@ pub use history::{Command, History};
 pub use import::{add_to_scene, ImportError, Imported, ImportedNode};
 pub use math::{Mat4, Quat, Transform, Vec3};
 pub use mesh::{Mesh, MeshError};
+pub use mesh_tool::{MeshTool, MeshToolHandle, MeshToolSession, SNAP_MESH_TOOL};
 pub use picking::{pick, pick_mesh, pick_node, select_at, MeshHit, Pick, PickMode, Ray, SceneHit};
 pub use scene::{Node, NodeId, Scene, SceneError};
 pub use selection::{Element, ElementKind, SelectOp, Selection};

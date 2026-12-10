@@ -6,7 +6,7 @@ use crate::history::{Command, History};
 use crate::math::Vec3;
 use crate::mesh::Mesh;
 use crate::scene::{NodeId, Scene, SceneError};
-use crate::selection::{Element, ElementKind, SelectOp};
+use crate::selection::{Element, ElementKind, SelectOp, Selection};
 use std::collections::{HashMap, HashSet};
 
 /// Why an edit could not be done.
@@ -14,6 +14,10 @@ use std::collections::{HashMap, HashSet};
 pub enum EditError {
     /// No faces were given.
     NothingSelected,
+    /// No edges were given (edge bevel).
+    NoEdgesSelected,
+    /// No points were given (point bevel).
+    NoPointsSelected,
     /// A loop cut needs at least one cut.
     ZeroCuts,
     /// A bevel width must be a positive number.
@@ -64,6 +68,8 @@ impl std::fmt::Display for EditError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             EditError::NothingSelected => write!(f, "no faces selected"),
+            EditError::NoEdgesSelected => write!(f, "no edges selected"),
+            EditError::NoPointsSelected => write!(f, "no points selected"),
             EditError::ZeroLevels => write!(f, "subdivision needs at least one level"),
             EditError::TooLarge => write!(f, "that would make the mesh too large"),
             EditError::ZeroSegments => write!(f, "a bevel needs at least one segment"),
@@ -269,6 +275,20 @@ pub fn extrude_selected_faces(
     Ok(extrusion)
 }
 
+/// The selection after a mesh edit: the same objects, with only `select`
+/// chosen inside `node` (the old part numbers no longer mean the same thing).
+pub(crate) fn selection_after_edit(
+    old: &Selection,
+    node: NodeId,
+    select: &[ElementKind],
+) -> Selection {
+    let mut next = old.without_elements();
+    for &kind in select {
+        next = next.with_element(Element { node, kind }, SelectOp::Add);
+    }
+    next
+}
+
 /// Record a mesh change plus "these parts are now selected" as one undo step.
 pub(crate) fn commit_mesh_edit(
     scene: &mut Scene,
@@ -279,10 +299,7 @@ pub(crate) fn commit_mesh_edit(
     select: &[ElementKind],
 ) -> Result<(), EditError> {
     let old_selection = scene.selection().clone();
-    let mut new_selection = old_selection.without_elements();
-    for &kind in select {
-        new_selection = new_selection.with_element(Element { node, kind }, SelectOp::Add);
-    }
+    let new_selection = selection_after_edit(&old_selection, node, select);
     let command = Command::Group(vec![
         Command::SetMesh {
             id: node,

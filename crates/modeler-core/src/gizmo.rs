@@ -339,7 +339,7 @@ fn point_in_convex(p: (f32, f32), poly: &[(f32, f32)]) -> bool {
     true
 }
 
-fn distance_to_segment(p: (f32, f32), a: (f32, f32), b: (f32, f32)) -> f32 {
+pub(crate) fn distance_to_segment(p: (f32, f32), a: (f32, f32), b: (f32, f32)) -> f32 {
     let (abx, aby) = (b.0 - a.0, b.1 - a.1);
     let len_sq = abx * abx + aby * aby;
     let t = if len_sq < 1e-9 {

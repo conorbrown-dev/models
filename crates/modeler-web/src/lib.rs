@@ -144,7 +144,8 @@ impl Viewport {
     }
 
     /// Run an action by name, for buttons and menus: "undo", "redo",
-    /// "extrude", "loop_cut", "subdivide", "bevel", "tool_move", "pick_face",
+    /// "extrude", "loop_cut", "subdivide", "bevel", "tool_move", "tool_extrude",
+    /// "tool_bevel", "pick_face",
     /// "solid", "wire", "both" and so on (see `Action::from_name`). Returns
     /// false for an unknown name.
     pub fn action(&mut self, name: &str) -> bool {
@@ -215,11 +216,11 @@ impl Viewport {
     }
 
     /// The modes, for highlighting buttons: `{pick: "object"|"vertex"|"edge"|
-    /// "face", tool: "move"|"rotate"|"scale"|null, display: "solid"|"wire"|
+    /// "face", tool: "move"|"rotate"|"scale"|"extrude"|"bevel"|null, display: "solid"|"wire"|
     /// "both", box: bool, xray: bool, grid: bool, bevel_segments: n, bevel_width: w, extrude_distance: d, loop_cuts: n,
     /// orientation: "world"|"local"|"view", can_undo: bool, can_redo: bool}`.
     pub fn state(&self) -> js_sys::Object {
-        use modeler_core::{GizmoKind, PickMode};
+        use modeler_core::{GizmoKind, MeshTool, PickMode};
         use modeler_render::DisplayMode;
         let o = js_sys::Object::new();
         let set = |k: &str, v: JsValue| {
@@ -237,11 +238,13 @@ impl Viewport {
         );
         set(
             "tool",
-            match e.tool() {
-                Some(GizmoKind::Move) => JsValue::from_str("move"),
-                Some(GizmoKind::Rotate) => JsValue::from_str("rotate"),
-                Some(GizmoKind::Scale) => JsValue::from_str("scale"),
-                None => JsValue::NULL,
+            match (e.tool(), e.mesh_tool()) {
+                (Some(GizmoKind::Move), _) => JsValue::from_str("move"),
+                (Some(GizmoKind::Rotate), _) => JsValue::from_str("rotate"),
+                (Some(GizmoKind::Scale), _) => JsValue::from_str("scale"),
+                (None, Some(MeshTool::Extrude)) => JsValue::from_str("extrude"),
+                (None, Some(MeshTool::Bevel)) => JsValue::from_str("bevel"),
+                (None, None) => JsValue::NULL,
             },
         );
         set(

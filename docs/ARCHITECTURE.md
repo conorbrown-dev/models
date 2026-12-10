@@ -181,6 +181,14 @@ text, as predicted. Not yet run on Windows or macOS.
   no sharp creases). Outlines that are not ball-like keep one cap face
   following the arcs. One segment is exactly the flat cut. The editor uses the
   same N setting as the edge bevel.
+- **face bevel** (`bevel_faces_rounded` in `bevel.rs`): bevels every edge of
+  the chosen faces with the edge bevel, so each face shrinks by the width and
+  gets a strip (or a rounded row of strips) round its rim; an edge between two
+  chosen faces is bevelled too. Faces keep their numbers, so the chosen faces
+  stay selected, smaller, ready to extrude. In the editor, B in face mode (F)
+  does this. (Before it existed, B in face mode ran the edge bevel, found no
+  edges and wrongly said "no faces selected"; the edge and point bevels now
+  say "no edges selected" and "no points selected".)
 - **boxselect**: drag a rectangle on screen and select what is inside, for
   objects, points, edges or faces. Points count if they land in the box, edges
   if any part passes through it, faces if their centre is inside, objects if
@@ -218,6 +226,20 @@ text, as predicted. Not yet run on Windows or macOS.
   shear, which is dropped. Ctrl snaps to
   quarter units, 15 degrees and tenths. The middle scale handle uses a softened
   distance ratio so grabbing it on the pivot does not jump.
+- **mesh_tool**: extrude and bevel as drag tools (keys D and W, or the Extrude
+  and Bevel buttons under Tools). A handle sits on the active object's
+  selection: extrude's is a cyan arrow along the direction the faces will be
+  pushed, bevel's a pink bar along the screen's right. Dragging it is a
+  session like the transform drags: each mouse move redoes the edit on the
+  remembered original with the new amount, so the result shows live and never
+  drifts; dragging back past the start extrudes inward, while a bevel stops at
+  zero; a width the mesh cannot take keeps the last one that worked. Amounts
+  are converted to the object's own units, the same units as the typed
+  numbers, and Ctrl snaps to 0.05. Releasing records one undo step, made by
+  the same functions X and B use; Esc puts everything back. The amount
+  dragged becomes the typed extrude distance or bevel width, so X and B
+  repeat it. Bevel follows the pick mode like B: corners in point mode,
+  edges in edge mode, face rims in face mode; object mode has no handle.
 - **obj**: read and write Wavefront OBJ, the plain-text format every 3D tool opens.
 - **project** (with a private **json** reader): saving and loading the scene as
   a project file, plain JSON text (suggested extension `.modeler`). It stores
@@ -374,6 +396,9 @@ binary; it needs its own decoder) and says so. A `.gltf` that names an outside
   correct; storing only the changed part is a later optimisation for big meshes.
 - Extrude moves along one average direction for all chosen faces (like
   Blender's "region" mode); it does not push each face along its own normal.
+- The extrude and bevel drag handles work on the active object only, like the
+  X and B keys. An extrude arrow pointing straight at the camera cannot be
+  dragged (the mouse's line of sight runs along it); turn the view a little.
 
 **Typed numbers.** `Editor` keeps exact values for the bevel width and
 segments, the extrude distance and the loop-cut count, each with a setter that
