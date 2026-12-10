@@ -1,0 +1,60 @@
+# Builds the web editor and publishes it to Cloudflare Pages
+# (https://models.orangecastle.net).
+#
+# Runs when something is pushed to `main`, or by hand from the Actions tab
+# ("Run workflow", choosing any branch, e.g. to try a branch before merging).
+#
+# One-time setup: in the repository's Settings > Secrets and variables >
+# Actions, add two secrets:
+#   CLOUDFLARE_API_TOKEN   a token with "Cloudflare Pages: Edit"
+#   CLOUDFLARE_ACCOUNT_ID  the Cloudflare account that owns the Pages project
+name: Deploy web
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-web
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rust with the WebAssembly target
+        run: rustup target add wasm32-unknown-unknown
+
+      - name: Remember built tools between runs
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ~/.cargo/bin/wasm-bindgen
+            target
+          key: web-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+
+      - name: Install wasm-bindgen (the version Cargo.lock uses)
+        run: |
+          v=$(awk '/name = "wasm-bindgen"$/ {getline; gsub(/[^0-9.]/, ""); print; exit}' Cargo.lock)
+          echo "wasm-bindgen $v"
+          if ! command -v wasm-bindgen >/dev/null || ! wasm-bindgen --version | grep -q "$v"; then
+            cargo install wasm-bindgen-cli --version "$v" --locked
+          fi
+
+      - name: Tests
+        run: cargo test -p modeler-core -p modeler-render --lib
+
+      - name: Build dist/web
+        run: crates/modeler-web/dist.sh
+
+      - name: Publish to Cloudflare Pages
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command: pages deploy dist/web --project-name=modeler-web --branch=main --commit-dirty=true
