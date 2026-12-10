@@ -518,9 +518,9 @@ impl Editor {
             // In point mode the bevel cuts the selected corners off; in the
             // other modes it rounds the selected edges.
             A::Bevel { wide } if self.pick_mode == PickMode::Vertex => {
-                let width = if wide { 0.3 } else { 0.15 };
+                let (width, segments) = (if wide { 0.3 } else { 0.15 }, self.bevel_segments);
                 self.with_active("bevel points", move |s, h, node| {
-                    modeler_core::bevel_selected_vertices(s, h, node, width).map(|_| ())
+                    modeler_core::bevel_selected_vertices(s, h, node, width, segments).map(|_| ())
                 })
             }
             A::Bevel { wide } => {
@@ -905,6 +905,15 @@ mod tests {
         assert!(e.key("b", NONE));
         assert!(e.take_message().is_none());
         assert_eq!(cube_faces(&e), 7);
+        e.key("z", CTRL);
+        assert_eq!(cube_faces(&e), 6);
+        // N makes the cut round: a dome of many faces instead of one cap.
+        e.key("n", NONE);
+        e.key("n", NONE);
+        assert_eq!(e.bevel_segments(), 4);
+        assert!(e.key("b", NONE));
+        assert!(e.take_message().is_none());
+        assert!(cube_faces(&e) > 12, "{}", cube_faces(&e));
         e.key("z", CTRL);
         assert_eq!(cube_faces(&e), 6);
         // In edge mode the same key bevels edges, so a corner is not cut.

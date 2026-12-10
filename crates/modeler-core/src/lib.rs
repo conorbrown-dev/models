@@ -40,4 +40,6 @@ pub use transform_tool::{
     delta_matrix, transform_target, Delta, TransformSession, TransformTarget, SNAP_MOVE,
     SNAP_ROTATE_DEGREES, SNAP_SCALE, UNIFORM_SCALE_SOFTNESS,
 };
-pub use vertex_bevel::{bevel_selected_vertices, bevel_vertices, VertexBevel};
+pub use vertex_bevel::{
+    bevel_selected_vertices, bevel_vertices, bevel_vertices_rounded, VertexBevel,
+};

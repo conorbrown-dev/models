@@ -10,7 +10,15 @@
 //! Two chosen points joined by an edge each take their own bite out of it, so
 //! the two bites together must be shorter than the edge. When the surrounding
 //! faces are not flat the cap is not exactly flat either.
+//!
+//! With more than one segment the straight cut across each face's corner
+//! becomes a smooth arc bulging toward the old corner (like the rounded corner
+//! of a picture frame), and the cap becomes a dome pushed onto the ball that
+//! fits the arcs, the same dome the rounded edge bevel uses. For a cube corner
+//! the result is a piece of a ball. If the arcs do not lie on a ball, the cap
+//! stays one face following the arcs.
 
+use crate::bevel::{arc_point, dome_patch, MAX_SEGMENTS};
 use crate::edit::{commit_mesh_edit, EditError};
 use crate::halfedge::HalfEdgeMesh;
 use crate::history::History;
@@ -19,6 +27,13 @@ use crate::mesh::Mesh;
 use crate::scene::{NodeId, Scene, SceneError};
 use crate::selection::ElementKind;
 use std::collections::{HashMap, HashSet};
+
+/// How far the rounded cut across each face leans toward the old corner, from
+/// 0 (a straight line) to 1 (touching both edges tangentially, which leaves
+/// the corner outline pinched to a point where two arcs meet, and the dome
+/// creased there). Below about 0.7 the dome is too shallow to be told apart
+/// from a flat cap, so 0.8 is a rounded cut that stays smooth.
+const LEAN: f32 = 0.8;
 
 /// The outcome of a vertex bevel.
 #[derive(Clone, Debug)]
@@ -33,6 +48,23 @@ pub struct VertexBevel {
 /// Faces keep their numbers and the caps are added at the end; the old points
 /// are removed, so point numbers change. A point on an open border is refused.
 pub fn bevel_vertices(mesh: &Mesh, vertices: &[u32], width: f32) -> Result<VertexBevel, EditError> {
+    bevel_vertices_rounded(mesh, vertices, width, 1)
+}
+
+/// Like [`bevel_vertices`], but each corner is rounded with `segments` steps
+/// instead of cut flat (one segment is the flat cut).
+pub fn bevel_vertices_rounded(
+    mesh: &Mesh,
+    vertices: &[u32],
+    width: f32,
+    segments: u32,
+) -> Result<VertexBevel, EditError> {
+    if segments == 0 {
+        return Err(EditError::ZeroSegments);
+    }
+    if segments > MAX_SEGMENTS {
+        return Err(EditError::TooLarge);
+    }
     if vertices.is_empty() {
         return Err(EditError::NothingSelected);
     }
@@ -64,7 +96,8 @@ pub fn bevel_vertices(mesh: &Mesh, vertices: &[u32], width: f32) -> Result<Verte
     let mut repl: HashMap<(usize, u32), Vec<u32>> = HashMap::new();
     // How much of each edge the bites take, to be sure they fit.
     let mut bitten: HashMap<(u32, u32), f32> = HashMap::new();
-    let mut caps: Vec<Vec<u32>> = Vec::new();
+    // Each cap's outline, and the old corner it replaces.
+    let mut caps: Vec<(Vec<u32>, Vec3)> = Vec::new();
 
     for &v in &chosen {
         let start = mesh
@@ -106,17 +139,27 @@ pub fn bevel_vertices(mesh: &Mesh, vertices: &[u32], width: f32) -> Result<Verte
             positions.push(pv + toward * (width / length));
             on_edge.insert(next, (positions.len() - 1) as u32);
         }
+        // Across each face the cut is a straight line (one segment) or an
+        // arc bulging toward the old corner. The arcs go round the fan one
+        // after another, and the cap runs the other way, because going
+        // round the fan turns the opposite way to a face seen from outside.
+        let mut outline: Vec<u32> = Vec::new();
         for &(face, prev, next) in &fan {
-            repl.insert((face, v), vec![on_edge[&prev], on_edge[&next]]);
+            let (from, to) = (on_edge[&prev], on_edge[&next]);
+            let mut corner = vec![from];
+            for k in 1..segments {
+                let (a, b) = (positions[from as usize], positions[to as usize]);
+                let lean = (a + b) * 0.5 + (pv - (a + b) * 0.5) * LEAN;
+                let p = arc_point(a, lean, b, k as f32 / segments as f32);
+                positions.push(p);
+                corner.push((positions.len() - 1) as u32);
+            }
+            outline.extend(&corner);
+            corner.push(to);
+            repl.insert((face, v), corner);
         }
-        // Going around the fan turns clockwise seen from outside, and the
-        // cap must turn the other way.
-        caps.push(
-            fan.iter()
-                .rev()
-                .map(|&(_, _, next)| on_edge[&next])
-                .collect(),
-        );
+        outline.reverse();
+        caps.push((outline, pv));
     }
 
     let mut faces: Vec<Vec<u32>> = mesh
@@ -134,9 +177,18 @@ pub fn bevel_vertices(mesh: &Mesh, vertices: &[u32], width: f32) -> Result<Verte
             out
         })
         .collect();
-    let first_cap = faces.len();
-    faces.extend(caps);
-    let cap_faces: Vec<u32> = (first_cap..faces.len()).map(|i| i as u32).collect();
+    let mut cap_faces: Vec<u32> = Vec::new();
+    for (outline, corner) in caps {
+        let dome = if segments > 1 {
+            dome_patch(&outline, &mut positions, corner)
+        } else {
+            None
+        };
+        for face in dome.unwrap_or_else(|| vec![outline]) {
+            cap_faces.push(faces.len() as u32);
+            faces.push(face);
+        }
+    }
 
     // Drop points that no face uses any more, keeping the order of the rest.
     let mut used = vec![false; positions.len()];
@@ -184,6 +236,7 @@ pub fn bevel_selected_vertices(
     history: &mut History,
     node: NodeId,
     width: f32,
+    segments: u32,
 ) -> Result<VertexBevel, EditError> {
     let before = scene
         .get(node)
@@ -200,7 +253,7 @@ pub fn bevel_selected_vertices(
             _ => None,
         })
         .collect();
-    let bevel = bevel_vertices(&before, &vertices, width)?;
+    let bevel = bevel_vertices_rounded(&before, &vertices, width, segments)?;
     let kinds: Vec<ElementKind> = bevel
         .cap_faces
         .iter()
@@ -346,6 +399,133 @@ mod tests {
     }
 
     #[test]
+    fn rounded_corner_lies_on_a_ball() {
+        // Every point of the rounded corner lies on one ball whose centre is
+        // on the cube's diagonal through that corner.
+        let w = 0.5f32;
+        let b = bevel_vertices_rounded(&cube(), &[0], w, 6).unwrap();
+        let m = &b.mesh;
+        assert!(m.is_closed());
+        assert_eq!(euler(m), 2);
+        m.validate().unwrap();
+        let corner = cube().positions[0];
+        let inward = Vec3::new(-corner.x.signum(), -corner.y.signum(), -corner.z.signum());
+        let points: Vec<Vec3> = b
+            .cap_faces
+            .iter()
+            .flat_map(|&f| m.faces[f as usize].iter().copied())
+            .map(|v| m.positions[v as usize] - corner)
+            .collect();
+        assert!(points.len() > 20);
+        // Find the centre along the diagonal from two of the points.
+        let (q, p) = (points[0], points[points.len() / 2]);
+        let s = (q.dot(q) - p.dot(p)) / (2.0 * inward.dot(q - p));
+        let centre = inward * s;
+        let radius = (points[0] - centre).length();
+        for p in &points {
+            let d = (*p - centre).length();
+            assert!((d - radius).abs() < 1e-3, "off the ball by {}", d - radius);
+        }
+        let centre = corner + centre;
+        // The dome faces outward.
+        for &f in &b.cap_faces {
+            let c = m.faces[f as usize]
+                .iter()
+                .fold(Vec3::ZERO, |a, &v| a + m.positions[v as usize])
+                * (1.0 / m.faces[f as usize].len() as f32);
+            assert!(m.face_normal(f as usize).dot(c - centre) > 0.0);
+        }
+    }
+
+    #[test]
+    fn rounding_keeps_more_than_the_flat_cut_and_settles() {
+        let vol = |n| {
+            bevel_vertices_rounded(&cube(), &[0], 0.5, n)
+                .unwrap()
+                .mesh
+                .signed_volume()
+        };
+        let (flat, round4, round12, round24) = (vol(1), vol(4), vol(12), vol(24));
+        // The dome bulges toward the old corner, so more material remains,
+        // but never more than the uncut cube.
+        assert!(flat < round4 && round4 < 8.0, "{flat} {round4}");
+        // More segments change the volume less and less.
+        assert!((round24 - round12).abs() < (round12 - round4).abs());
+        assert!((round24 - round12).abs() < 2e-4);
+    }
+
+    #[test]
+    fn every_corner_rounded_stays_valid_and_smooth() {
+        let all: Vec<u32> = (0..8).collect();
+        for n in [2u32, 3, 5, 8] {
+            let b = bevel_vertices_rounded(&cube(), &all, 0.4, n).unwrap();
+            assert!(b.mesh.is_closed());
+            assert_eq!(euler(&b.mesh), 2);
+            b.mesh.validate().unwrap();
+            assert!(b.mesh.signed_volume() > 0.0);
+        }
+        // Neighbouring corners still have to share their edge fairly.
+        let ok = bevel_vertices_rounded(&cube(), &[0, 1], 0.9, 4).unwrap();
+        assert!(ok.mesh.is_closed());
+        assert_eq!(euler(&ok.mesh), 2);
+        assert_eq!(
+            bevel_vertices_rounded(&cube(), &[0, 1], 1.0, 4).unwrap_err(),
+            EditError::WidthTooLarge
+        );
+        // The dome has no sharp creases between its own faces.
+        let b = bevel_vertices_rounded(&cube(), &[0], 0.5, 8).unwrap();
+        let m = &b.mesh;
+        let cap: std::collections::HashSet<usize> =
+            b.cap_faces.iter().map(|&f| f as usize).collect();
+        let mut by_edge: HashMap<(u32, u32), usize> = HashMap::new();
+        for (fi, c) in m.faces.iter().enumerate() {
+            for i in 0..c.len() {
+                by_edge.insert((c[i], c[(i + 1) % c.len()]), fi);
+            }
+        }
+        let mut worst = 1.0f32;
+        for (&(a, z), &f1) in &by_edge {
+            let f2 = by_edge[&(z, a)];
+            if cap.contains(&f1) && cap.contains(&f2) {
+                worst = worst.min(m.face_normal(f1).dot(m.face_normal(f2)));
+            }
+        }
+        assert!(worst > 0.76, "sharpest turn has cosine {worst}");
+    }
+
+    #[test]
+    fn rounding_a_busy_point_and_bad_segments() {
+        // A sphere's pole does not lie on a neat ball, so the cap may stay one
+        // face, but the result must still be a valid closed solid.
+        let sphere = uv_sphere(1.0, 12, 8);
+        let pole = (0..sphere.positions.len() as u32)
+            .max_by(|&a, &b| {
+                sphere.positions[a as usize]
+                    .y
+                    .partial_cmp(&sphere.positions[b as usize].y)
+                    .unwrap()
+            })
+            .unwrap();
+        let b = bevel_vertices_rounded(&sphere, &[pole], 0.05, 4).unwrap();
+        assert!(b.mesh.is_closed());
+        assert_eq!(euler(&b.mesh), 2);
+        b.mesh.validate().unwrap();
+        assert_eq!(
+            bevel_vertices_rounded(&cube(), &[0], 0.3, 0).unwrap_err(),
+            EditError::ZeroSegments
+        );
+        assert_eq!(
+            bevel_vertices_rounded(&cube(), &[0], 0.3, MAX_SEGMENTS + 1).unwrap_err(),
+            EditError::TooLarge
+        );
+        // One segment is exactly the flat cut.
+        assert_eq!(
+            bevel_vertices_rounded(&cube(), &[0], 0.3, 1).unwrap().mesh,
+            bevel_vertices(&cube(), &[0], 0.3).unwrap().mesh
+        );
+    }
+
+    #[test]
     fn through_history() {
         let mut scene = Scene::new();
         let mut history = History::new();
@@ -372,7 +552,7 @@ mod tests {
             .with_node(id, SelectOp::Add)
             .with_element(vertex(0), SelectOp::Add);
         history.select(&mut scene, after).unwrap();
-        let b = bevel_selected_vertices(&mut scene, &mut history, id, 0.5).unwrap();
+        let b = bevel_selected_vertices(&mut scene, &mut history, id, 0.5, 1).unwrap();
         assert_eq!(faces(&scene), 7);
         // The new cap is selected afterwards.
         assert!(scene.selection().contains_element(Element {
@@ -387,7 +567,7 @@ mod tests {
         let after = scene.selection().with_node(id, SelectOp::Replace);
         history.select(&mut scene, after).unwrap();
         assert_eq!(
-            bevel_selected_vertices(&mut scene, &mut history, id, 0.5).unwrap_err(),
+            bevel_selected_vertices(&mut scene, &mut history, id, 0.5, 1).unwrap_err(),
             EditError::NothingSelected
         );
         assert_eq!(faces(&scene), 7);

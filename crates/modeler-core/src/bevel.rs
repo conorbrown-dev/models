@@ -77,7 +77,7 @@ pub const MAX_SEGMENTS: u32 = 32;
 /// A point `t` (0 to 1) of the way along the arc from `a` to `b` that bulges
 /// toward `corner`. This is a circular arc when the corner is equally far from
 /// both ends, and a smooth rounded curve otherwise.
-fn arc_point(a: Vec3, corner: Vec3, b: Vec3, t: f32) -> Vec3 {
+pub(crate) fn arc_point(a: Vec3, corner: Vec3, b: Vec3, t: f32) -> Vec3 {
     let to_corner = (corner - a).normalized();
     let from_corner = (b - corner).normalized();
     // How much the direction turns at the corner decides how strongly the
@@ -516,7 +516,11 @@ fn fit_sphere(points: &[Vec3], around: Vec3) -> Option<(Vec3, f32)> {
 /// Returns `None`, so the caller falls back to the single flat face, when the
 /// outline is not ball-like: it lies flat, is far from round, or the dome
 /// would sink inward instead of bulging toward the old sharp `corner`.
-fn dome_patch(ring: &[u32], positions: &mut Vec<Vec3>, corner: Vec3) -> Option<Vec<Vec<u32>>> {
+pub(crate) fn dome_patch(
+    ring: &[u32],
+    positions: &mut Vec<Vec3>,
+    corner: Vec3,
+) -> Option<Vec<Vec<u32>>> {
     let len = ring.len();
     if len < 6 {
         return None;
