@@ -145,7 +145,8 @@ impl Viewport {
 
     /// Run an action by name, for buttons and menus: "undo", "redo",
     /// "extrude", "loop_cut", "subdivide", "bevel", "tool_move", "tool_extrude",
-    /// "tool_bevel", "pick_face",
+    /// "tool_bevel", "pick_face", "add_cube", "add_sphere", "add_cylinder",
+    /// "add_plane", "add_again",
     /// "solid", "wire", "both" and so on (see `Action::from_name`). Returns
     /// false for an unknown name.
     pub fn action(&mut self, name: &str) -> bool {

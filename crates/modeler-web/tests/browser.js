@@ -1,5 +1,6 @@
 // End-to-end check of the web page in headless Chromium: selecting, extruding,
 // bevelling a face, undo/redo, keyboard shortcuts and the drag tool buttons,
+// adding shapes,
 // orbiting, saving and opening project files, refusing a broken file, and the
 // autosave safety copy.
 //
@@ -277,6 +278,17 @@ const snap = async (page, name) => {
   assert.ok(imp.said.includes('1 mesh'), imp.said);
   assert.ok(imp.grew, 'the model is in the project');
   assert.ok(imp.fbx.includes('FBX'), imp.fbx);
+  // Adding shapes: an Add button or A adds a selected object, one undo step each.
+  await page.click('[data-action=add_sphere]');
+  await page.waitForTimeout(100);
+  assert.deepStrictEqual(await active(), ['sphere 2'], 'the new sphere is selected');
+  await page.keyboard.press('a');
+  await page.waitForTimeout(100);
+  assert.deepStrictEqual(await active(), ['sphere 3'], 'A adds another of the same');
+  await page.keyboard.press('Control+z');
+  await page.waitForTimeout(100);
+  const added = await page.$$eval('#outline li', l => l.map(x => x.textContent));
+  assert.ok(added.includes('sphere 2') && !added.includes('sphere 3'), 'one undo takes one away: ' + added);
   // Once saved, closing the tab asks nothing.
   const promptsBefore = leaveLog.length;
   await page.evaluate(() => { window.showSaveFilePicker = undefined; });
